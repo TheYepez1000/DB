@@ -3548,6 +3548,14 @@ function setupAudioControls() {
 
 // --- MODAL UTILITIES ---
 function setupInteractiveModals() {
+  window.openModal = function (modalId) {
+    const modal = document.getElementById(modalId);
+    if (modal) {
+      modal.classList.remove("hidden");
+      if (window.lucide) window.lucide.createIcons();
+    }
+  };
+
   window.closeModal = function (modalId) {
     const modal = document.getElementById(modalId);
     if (modal) modal.classList.add("hidden");

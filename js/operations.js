@@ -94,7 +94,33 @@
   }
 
   function getCurrentUserSafe() {
-    return (typeof currentDiscordUser !== 'undefined' && currentDiscordUser) ? currentDiscordUser : null;
+    const raw = (typeof currentDiscordUser !== 'undefined' && currentDiscordUser) ? currentDiscordUser : null;
+    if (!raw) return null;
+    const id = raw.id || raw.userId || raw.discordId || raw.tag || raw.username;
+    const division = raw.division || (raw.rosterAgent && raw.rosterAgent.division) || 'División General';
+    const status = raw.status || (raw.rosterAgent && raw.rosterAgent.status) || 'Activo';
+    return { ...raw, id, division, status };
+  }
+
+  function openModalSafe(modalId) {
+    if (typeof window.openModal === 'function') {
+      window.openModal(modalId);
+      return;
+    }
+    const modal = document.getElementById(modalId);
+    if (modal) {
+      modal.classList.remove('hidden');
+      if (window.lucide) window.lucide.createIcons();
+    }
+  }
+
+  function closeModalSafe(modalId) {
+    if (typeof window.closeModal === 'function') {
+      window.closeModal(modalId);
+      return;
+    }
+    const modal = document.getElementById(modalId);
+    if (modal) modal.classList.add('hidden');
   }
 
   function renderDutyHudSwitch() {
@@ -243,11 +269,11 @@
       }
       const notesEl = document.getElementById('duty-end-notes');
       if (notesEl) notesEl.value = '';
-      if (typeof openModal === 'function') openModal('modal-duty-end');
+      openModalSafe('modal-duty-end');
     } else {
       const divInput = document.getElementById('duty-start-division');
       if (divInput) divInput.value = user.division || 'División General';
-      if (typeof openModal === 'function') openModal('modal-duty-start');
+      openModalSafe('modal-duty-start');
     }
   };
 
@@ -274,7 +300,7 @@
     shifts.unshift(newShift);
     saveActiveDutyShifts(shifts);
 
-    if (typeof closeModal === 'function') closeModal('modal-duty-start');
+    closeModalSafe('modal-duty-start');
     if (typeof addAuditLog === 'function') {
       addAuditLog('SERVICIO INICIADO', user.username, user.tag || user.badge, `Inicio 10-8 en ${sector} (${division})`, user.username);
     }
@@ -330,7 +356,7 @@
     const notes = document.getElementById('duty-end-notes')?.value || '';
     const session = finalizeShiftRecord(user.id, notes, false);
 
-    if (typeof closeModal === 'function') closeModal('modal-duty-end');
+    closeModalSafe('modal-duty-end');
     if (typeof audioEngine !== 'undefined') audioEngine.playKeyClick();
     if (session) {
       if (typeof addAuditLog === 'function') {
