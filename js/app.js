@@ -712,6 +712,7 @@ async function fetchDiscordUserProfile(token) {
     updateDiscordAuthUI();
     renderCases(getActiveCasesList());
     audioEngine.playAlertSound();
+    if (window.DetectiveWebhook) window.DetectiveWebhook.onLogin(currentDiscordUser);
 
     // Welcome toast — show rank badge and division if assigned
     const rankMeta2 = RANK_META[currentDiscordUser.rankKey] || {};
@@ -889,6 +890,11 @@ function updateDiscordAuthUI() {
   renderMandoGrid();
   if (typeof _refreshPerfilAndMessages === 'function') _refreshPerfilAndMessages();
   if (typeof updateLivePortalMetrics === 'function') updateLivePortalMetrics();
+  if (typeof renderDutyHudSwitch === 'function') renderDutyHudSwitch();
+  if (typeof renderHomeLiveDutyWidget === 'function') renderHomeLiveDutyWidget();
+  if (typeof renderNotificationsUI === 'function') renderNotificationsUI();
+  if (typeof renderJefaturaDutyTab === 'function') renderJefaturaDutyTab();
+  if (typeof renderJefaturaConfigTab === 'function') renderJefaturaConfigTab();
 }
 
 // --- HELPER: map division string → subdivision ID ---
@@ -1222,10 +1228,12 @@ window.authenticateWithBotRole = function(roleKey) {
 
 window.logoutDiscordAuth = function() {
   audioEngine.playRadioBeep();
+  const prevUser = currentDiscordUser;
   currentDiscordUser = null;
   isDetectiveAuth = false;
   localStorage.removeItem("dd_discord_user");
   localStorage.removeItem("dd_discord_token");
+  if (window.DetectiveWebhook && prevUser) window.DetectiveWebhook.onLogout(prevUser);
   updateDiscordAuthUI();
   renderCases(getActiveCasesList());
   showToast("Sesión de Discord cerrada. Permisos revocados.");
@@ -2938,6 +2946,8 @@ function setupTipForm() {
 
     // Store in Supabase (fire-and-forget)
     dbInsertTip(tipData);
+    if (window.DetectiveWebhook) window.DetectiveWebhook.onTipSubmit(tipData);
+    if (typeof renderNotificationsUI === 'function') renderNotificationsUI();
 
     // Show confirmation modal
     showTipReceiptModal(tipData);
@@ -3874,14 +3884,18 @@ function saveAuditLogs(logs) {
 }
 
 function addAuditLog(action, agentName, discordTag, detail, commander) {
+  const execCommander = commander || (currentDiscordUser ? currentDiscordUser.username : "Sistema");
   // Async fire-and-forget — updates CACHE and DB
   dbInsertAuditLog({
     action,
     agentName,
     discordTag,
     detail,
-    commander: commander || (currentDiscordUser ? currentDiscordUser.username : "Sistema")
+    commander: execCommander
   });
+  if (window.DetectiveWebhook) {
+    window.DetectiveWebhook.fromAuditLog(action, agentName, discordTag, detail, execCommander);
+  }
 }
 
 // --- KPI & UI UPDATER ---
@@ -4802,15 +4816,27 @@ function renderAuditLogs() {
   if (!container) return;
 
   const q = (document.getElementById("audit-search-input")?.value || "").toLowerCase().trim();
-  const allLogs = getAuditLogs();
-  const logs = q
-    ? allLogs.filter(l =>
-        (l.action || "").toLowerCase().includes(q) ||
-        (l.agentName || "").toLowerCase().includes(q) ||
-        (l.detail || "").toLowerCase().includes(q) ||
-        (l.commander || "").toLowerCase().includes(q)
-      )
-    : allLogs;
+  const cat = document.getElementById("audit-category-filter")?.value || "all";
+  const allLogs = getAuditLogs().filter(l => {
+    const act = String(l.action || "").toUpperCase();
+    return act !== "CHAT_MENSAJE";
+  });
+
+  const logs = allLogs.filter(l => {
+    const act = String(l.action || "").toUpperCase();
+    if (cat === "ranks" && !act.includes("RANGO") && !act.includes("PERMISOS") && !act.includes("MANDO")) return false;
+    if (cat === "roster" && !act.includes("CENSO") && !act.includes("INCORPOR") && !act.includes("EXPULS") && !act.includes("ESTADO") && !act.includes("PLACA") && !act.includes("NOMBRE") && !act.includes("SUBDIVIS") && !act.includes("ALTA") && !act.includes("BAJA") && !act.includes("REGISTRO")) return false;
+    if (cat === "cases" && !act.includes("EXPEDIENTE") && !act.includes("INFORME") && !act.includes("FUGITIVO") && !act.includes("BUSCADO")) return false;
+    if (cat === "disciplinary" && !act.includes("FALTA")) return false;
+    if (cat === "duty" && !act.includes("SERVICIO")) return false;
+    if (!q) return true;
+    return (
+      (l.action || "").toLowerCase().includes(q) ||
+      (l.agentName || "").toLowerCase().includes(q) ||
+      (l.detail || "").toLowerCase().includes(q) ||
+      (l.commander || "").toLowerCase().includes(q)
+    );
+  });
 
   if (logs.length === 0) {
     container.innerHTML = `
@@ -4940,7 +4966,7 @@ window.resetRosterToDefault = function() {
 // Extend switchJefaturaTab to handle new tabs
 const _origSwitchJefaturaTab = window.switchJefaturaTab || function(){};
 window.switchJefaturaTab = function(tab) {
-  const allTabs = ['censo','audit','escalafon','subdivisions','solicitudes','mensajes','faltas'];
+  const allTabs = ['censo','servicio','audit','escalafon','subdivisions','solicitudes','mensajes','faltas','config'];
   allTabs.forEach(t => {
     const btn = document.getElementById(`tab-btn-jefatura-${t}`);
     const content = document.getElementById(`tab-content-jefatura-${t}`);
@@ -4952,8 +4978,10 @@ window.switchJefaturaTab = function(tab) {
   if (tab === 'mensajes') { renderJefaturaMensajes(); }
   if (tab === 'faltas') { renderJefaturaFaltasTab(); }
   if (tab === 'censo') { renderJefaturaRoster(getJefaturaRoster()); }
+  if (tab === 'servicio' && typeof renderJefaturaDutyTab === 'function') { renderJefaturaDutyTab(); }
   if (tab === 'audit') { renderAuditLogs(); }
   if (tab === 'escalafon') { renderDynamicRanks(); }
+  if (tab === 'config' && typeof renderJefaturaConfigTab === 'function') { renderJefaturaConfigTab(); }
   if (window.lucide) window.lucide.createIcons();
 };
 

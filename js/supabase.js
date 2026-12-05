@@ -7,13 +7,140 @@
 const SUPABASE_URL  = 'https://ehhjtttkvptxujtmsniv.supabase.co';
 const SUPABASE_ANON = 'sb_publishable_0wOOUCDpbhHfF2_PmCVPpQ_cXwlkY48';
 
-// Wait for the Supabase UMD bundle to expose window.supabase
-let db = null;
-try {
-  db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
-} catch (e) {
-  console.warn('[DB] Supabase client init failed:', e);
+// Native REST PostgREST shim when @supabase/supabase-js UMD CDN is blocked or fails
+function _createRestShimClient() {
+  const base = SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1';
+  const baseHeaders = {
+    apikey: SUPABASE_ANON,
+    Authorization: 'Bearer ' + SUPABASE_ANON,
+    'Content-Type': 'application/json',
+    Accept: 'application/json'
+  };
+
+  function makeQuery(table, method, payload, extraHeaders = {}) {
+    const state = {
+      filters: [],
+      order: null,
+      limit: null,
+      selectCols: '*',
+      isHead: false,
+      countExact: false,
+      onConflict: null
+    };
+    const api = {
+      select(cols = '*', opts = {}) {
+        state.selectCols = cols;
+        if (opts && opts.head) state.isHead = true;
+        if (opts && opts.count === 'exact') state.countExact = true;
+        return api;
+      },
+      eq(col, val) {
+        state.filters.push(`${encodeURIComponent(col)}=eq.${encodeURIComponent(val)}`);
+        return api;
+      },
+      order(col, opts = {}) {
+        state.order = `${encodeURIComponent(col)}.${opts && opts.ascending === false ? 'desc' : 'asc'}`;
+        return api;
+      },
+      limit(n) {
+        state.limit = n;
+        return api;
+      },
+      upsert(rows, opts = {}) {
+        method = 'POST';
+        payload = rows;
+        if (opts && opts.onConflict) state.onConflict = opts.onConflict;
+        extraHeaders.Prefer = 'resolution=merge-duplicates,return=representation';
+        return api;
+      },
+      insert(rows) {
+        method = 'POST';
+        payload = rows;
+        extraHeaders.Prefer = 'return=representation';
+        return api;
+      },
+      update(rows) {
+        method = 'PATCH';
+        payload = rows;
+        extraHeaders.Prefer = 'return=representation';
+        return api;
+      },
+      delete() {
+        method = 'DELETE';
+        return api;
+      },
+      async _exec() {
+        try {
+          const params = [];
+          if (method === 'GET' || extraHeaders.Prefer) params.push(`select=${encodeURIComponent(state.selectCols || '*')}`);
+          if (state.filters.length) params.push(...state.filters);
+          if (state.order) params.push(`order=${state.order}`);
+          if (state.limit !== null) params.push(`limit=${state.limit}`);
+          if (state.onConflict) params.push(`on_conflict=${encodeURIComponent(state.onConflict)}`);
+          const url = `${base}/${encodeURIComponent(table)}${params.length ? '?' + params.join('&') : ''}`;
+          const headers = { ...baseHeaders, ...extraHeaders };
+          if (state.countExact) headers.Prefer = (headers.Prefer ? headers.Prefer + ',' : '') + 'count=exact';
+          const res = await fetch(url, {
+            method: state.isHead ? 'HEAD' : method,
+            headers,
+            body: (method === 'POST' || method === 'PATCH') && payload !== undefined ? JSON.stringify(payload) : undefined
+          });
+          if (!res.ok) {
+            const errText = await res.text().catch(() => res.statusText);
+            return { data: null, error: { message: `HTTP ${res.status}: ${errText}`, status: res.status }, count: null };
+          }
+          const contentRange = res.headers.get('content-range');
+          let count = null;
+          if (contentRange && contentRange.includes('/')) {
+            const totalPart = contentRange.split('/')[1];
+            if (totalPart !== '*' && !isNaN(parseInt(totalPart, 10))) count = parseInt(totalPart, 10);
+          }
+          if (state.isHead || res.status === 204) return { data: null, error: null, count };
+          const text = await res.text();
+          const data = text ? JSON.parse(text) : [];
+          return { data, error: null, count };
+        } catch (err) {
+          return { data: null, error: err, count: null };
+        }
+      },
+      then(resolve, reject) {
+        return api._exec().then(resolve, reject);
+      }
+    };
+    return api;
+  }
+
+  return {
+    __isRestShim: true,
+    from(table) {
+      return {
+        select: (cols, opts) => makeQuery(table, 'GET', undefined).select(cols, opts),
+        upsert: (rows, opts) => makeQuery(table, 'POST', rows).upsert(rows, opts),
+        insert: (rows) => makeQuery(table, 'POST', rows).insert(rows),
+        update: (rows) => makeQuery(table, 'PATCH', rows).update(rows),
+        delete: () => makeQuery(table, 'DELETE', undefined).delete()
+      };
+    }
+  };
 }
+
+function _initSupabaseClient() {
+  if (window.supabase && typeof window.supabase.createClient === 'function') {
+    try {
+      return window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON, {
+        auth: { persistSession: false, autoRefreshToken: false }
+      });
+    } catch (e) {
+      console.warn('[DB] Supabase UMD init failed, usando fallback REST:', e);
+    }
+  } else {
+    console.warn('[DB] window.supabase no disponible (CDN bloqueado/lento), usando fallback REST');
+  }
+  return _createRestShimClient();
+}
+
+let db = _initSupabaseClient();
+let _lastDbErrorReason = '';
 
 // ─── IN-MEMORY CACHE ────────────────────────────────────────────────────────
 let CACHE = {
@@ -30,7 +157,7 @@ let CACHE = {
 // ─── DB STATUS INDICATOR & LIVE SYNC PULSE ──────────────────────────────────
 let _syncPulseTimeout = null;
 
-function showDBStatus(state) {
+function showDBStatus(state, reason = '') {
   const dot  = document.getElementById('db-status-indicator');
   const text = document.getElementById('db-status-text');
   if (!dot || !text) return;
@@ -39,15 +166,33 @@ function showDBStatus(state) {
   if (state === 'connecting') {
     dot.classList.add('bg-amber-400', 'animate-pulse');
     text.textContent = 'Conectando BD…';
+    text.title = 'Estableciendo enlace con Supabase...';
     text.classList.remove('text-cyan-400');
   } else if (state === 'online') {
     dot.classList.add('bg-emerald-400');
-    text.textContent = 'Supabase OK';
+    text.textContent = (db && db.__isRestShim) ? 'Supabase REST' : 'Supabase OK';
+    text.title = (db && db.__isRestShim)
+      ? 'Conectado vía REST nativo (CDN UMD bloqueado o en respaldo)'
+      : 'Conectado en tiempo real con Supabase';
     text.classList.remove('text-cyan-400');
   } else {
+    _lastDbErrorReason = reason || _lastDbErrorReason || 'Sin respuesta de red o bloqueo CORS';
     dot.classList.add('bg-red-500');
     text.textContent = 'BD offline';
+    text.title = `Error de conexión: ${_lastDbErrorReason}. Haz clic para reintentar.`;
     text.classList.remove('text-cyan-400');
+  }
+}
+
+async function retrySupabaseConnection() {
+  db = _initSupabaseClient();
+  await initSupabase();
+  if (CACHE.loaded && typeof renderCases === 'function') {
+    if (typeof renderDynamicRanks === 'function') renderDynamicRanks();
+    renderCases(getActiveCasesList());
+    renderMostWanted(getActiveWantedList());
+    if (typeof renderJefaturaRoster === 'function') renderJefaturaRoster();
+    if (typeof updateLivePortalMetrics === 'function') updateLivePortalMetrics();
   }
 }
 
@@ -65,17 +210,18 @@ function showDBSyncPulse(label = 'Sincronizado en vivo') {
   _syncPulseTimeout = setTimeout(() => {
     dot.classList.remove('animate-ping', 'bg-cyan-400');
     dot.classList.add('bg-emerald-400');
-    text.textContent = 'Supabase OK';
+    text.textContent = (db && db.__isRestShim) ? 'Supabase REST' : 'Supabase OK';
     text.classList.remove('text-cyan-400');
   }, 2200);
 }
 
 // ─── INIT — parallel load of all tables ──────────────────────────────────────
 async function initSupabase() {
+  if (!db) db = _initSupabaseClient();
   if (!db) {
     console.warn('[DB] No Supabase client — falling back to localStorage');
     _loadFromLocalStorage();
-    showDBStatus('offline');
+    showDBStatus('offline', 'No se pudo inicializar ningún cliente de base de datos');
     return;
   }
 
@@ -92,7 +238,12 @@ async function initSupabase() {
       db.from('wanted').select('*').order('level', { ascending: false })
     ]);
 
-    // Critical check on agents
+    // Critical check on agents — if UMD client errored (e.g., fetch/lock issue), retry once with native REST shim
+    if (agentsRes.error && !db.__isRestShim) {
+      console.warn('[DB] Cliente UMD falló en agentsRes, reintentando con REST nativo:', agentsRes.error);
+      db = _createRestShimClient();
+      return initSupabase();
+    }
     if (agentsRes.error) throw agentsRes.error;
 
     // Ranks: if table empty or not created yet, seed from default
@@ -144,9 +295,10 @@ async function initSupabase() {
     _subscribeRealtime();
 
   } catch (err) {
+    const errMsg = (err && (err.message || err.details || err.code)) ? String(err.message || err.details || err.code) : String(err);
     console.warn('[DB] Supabase load error — usando localStorage como fallback:', err);
     _loadFromLocalStorage();
-    showDBStatus('offline');
+    showDBStatus('offline', errMsg);
   }
 }
 
@@ -252,13 +404,26 @@ function _handleLiveBroadcastMessage(msg) {
 
 // ─── POSTGRES CHANGES REALTIME (SUPABASE REALTIME) ──────────────────────────
 let _pgRealtimeChannel = null;
+let _bgSyncIntervalId = null;
 
 function _subscribeRealtime() {
   if (!db) return;
 
   _initBroadcastChannel();
 
+  if (!_bgSyncIntervalId) {
+    _bgSyncIntervalId = setInterval(_backgroundSyncAll, 15000);
+  }
+
+  if (typeof db.channel !== 'function') {
+    console.info('[DB] Modo REST nativo: sincronización por sondeo cada 15s.');
+    return;
+  }
+
   try {
+    if (_pgRealtimeChannel && typeof db.removeChannel === 'function') {
+      try { db.removeChannel(_pgRealtimeChannel); } catch (e) {}
+    }
     _pgRealtimeChannel = db.channel('dd-all-tables-rt');
 
     _pgRealtimeChannel
@@ -287,11 +452,8 @@ function _subscribeRealtime() {
         console.log('[DB] Canal Postgres Realtime dd-all-tables-rt:', status);
       });
 
-    // Gentle background sync every 15s for total consistency
-    setInterval(_backgroundSyncAll, 15000);
-
   } catch (e) {
-    console.warn('[DB] Realtime subscribe error:', e);
+    console.warn('[DB] Realtime subscribe error (continuando con sondeo REST):', e);
   }
 }
 
@@ -1770,10 +1932,13 @@ async function dbMarkMessagesRead(fromId, toId) {
   if (CACHE.messages[threadKey]) {
     CACHE.messages[threadKey].forEach(m => { if (m.to_id === toId) m.read = true; });
   }
-  if (!db) return;
   try {
-    await db.from('messages').update({ read: true }).eq('from_id', fromId).eq('to_id', toId).eq('read', false);
-  } catch(e) {}
+    const stored = JSON.parse(localStorage.getItem('dd_messages') || '{}');
+    if (Array.isArray(stored[threadKey])) {
+      stored[threadKey] = stored[threadKey].map(m => (m.to_id === toId ? { ...m, read: true } : m));
+      localStorage.setItem('dd_messages', JSON.stringify(stored));
+    }
+  } catch (e) {}
 }
 
 // ============================================================
