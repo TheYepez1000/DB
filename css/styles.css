@@ -773,4 +773,107 @@ body.is-detective-auth .guest-only {
   50% { opacity: 0.6; }
 }
 
+/* Custom Tactical Scrollbar for Modals & Lists */
+.custom-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.custom-scroll::-webkit-scrollbar-track {
+  background: rgba(7, 9, 14, 0.7);
+  border-radius: 4px;
+}
+
+.custom-scroll::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 55, 0.28);
+  border-radius: 4px;
+}
+
+.custom-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 55, 0.55);
+}
+
+/* Modal & Toast Animations */
+@keyframes fadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.rp-modal:not(.hidden) > div {
+  animation: fadeSlideIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Focus Ring & Input Refinement */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  box-shadow: 0 0 0 2px rgba(212, 175, 55, 0.2);
+}
+
+/* Clean Judicial Dossier Print Styling */
+@media print {
+  body {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #0f172a !important;
+  }
+
+  .sidebar,
+  .topbar,
+  #scroll-top-btn,
+  #toast-container,
+  main > section,
+  main > footer {
+    display: none !important;
+  }
+
+  .app-container,
+  .main-content {
+    display: block !important;
+    min-height: auto !important;
+  }
+
+  .rp-modal.hidden {
+    display: none !important;
+  }
+
+  .rp-modal:not(.hidden) {
+    position: static !important;
+    display: block !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .rp-modal:not(.hidden) > div {
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border: 1px solid #cbd5e1 !important;
+    box-shadow: none !important;
+  }
+
+  .rp-modal:not(.hidden) button {
+    display: none !important;
+  }
+
+  .rp-modal:not(.hidden) * {
+    color: #0f172a !important;
+    background-color: transparent !important;
+    border-color: #cbd5e1 !important;
+  }
+}
+
 

@@ -3,6 +3,22 @@
  * Core Application Engine & Data Simulator
  */
 
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeImageUrl(url, fallback = 'https://cdn.discordapp.com/embed/avatars/0.png') {
+  const s = String(url || '').trim();
+  if (/^https?:\/\//i.test(s) || /^data:image\//i.test(s)) return s;
+  return fallback;
+}
+
 // --- AUDIO SYNTHESIZER (Web Audio API - No external files needed) ---
 class DetectiveAudio {
   constructor() {
@@ -323,6 +339,7 @@ function saveCasesList(list) {
 document.addEventListener("DOMContentLoaded", async () => {
   await initSupabase();
   await initDiscordAuth();  // await so roster is ready before matching OAuth user
+  await dbLoadAllJefaturaMessages();
   initClock();
   renderCases(getActiveCasesList());
   renderMostWanted(getActiveWantedList());
@@ -335,10 +352,106 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupScrollSpy();
   setupReportEditor();
   setupJefaturaSearch();
+  setupChatEnterKeys();
+  setupScrollTopButton();
+  setupMdcCommandPalette();
+  setupWantedSearch();
+  setupNormativaTools();
   renderDynamicRanks();
   renderMandoGrid();
   renderSubdivisionPrivatePanel();
+  renderMiPerfil();
+  updateLivePortalMetrics();
+
+  const sols = (typeof dbGetSolicitudes === 'function') ? dbGetSolicitudes().filter(s => s.status === 'pendiente') : [];
+  const solBadge = document.getElementById('solicitudes-badge');
+  if (solBadge) {
+    solBadge.textContent = sols.length;
+    solBadge.classList.toggle('hidden', sols.length === 0);
+  }
 });
+
+function updateLivePortalMetrics() {
+  const cases = getActiveCasesList();
+  const wanted = getActiveWantedList();
+  const roster = (typeof getJefaturaRoster === 'function') ? getJefaturaRoster() : [];
+
+  const solvedCount = cases.filter(c => c.statusType === 'solved').length;
+  const activeCount = cases.filter(c => c.statusType !== 'solved').length;
+  const activeOfficers = roster.filter(a => a.status === 'Activo' && a.rank !== 'aspirante');
+
+  const totalBounty = wanted.reduce((acc, w) => {
+    const num = parseInt(String(w.bounty || '0').replace(/[^0-9]/g, ''), 10);
+    return acc + (isNaN(num) ? 0 : num);
+  }, 0);
+  const bountyText = totalBounty >= 1000
+    ? '$' + (totalBounty % 1000 === 0 ? (totalBounty / 1000) + 'K' : (totalBounty / 1000).toFixed(1) + 'K')
+    : '$' + totalBounty;
+
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setTxt('nav-cases-count', `${cases.length} Casos`);
+  setTxt('nav-wanted-count', `TOP ${wanted.length}`);
+  setTxt('hero-metric-solved', solvedCount);
+  setTxt('hero-metric-active', activeCount);
+  setTxt('hero-metric-bounty', bountyText);
+  setTxt('hero-metric-officers', activeOfficers.length);
+
+  // Commander name in Hero Dossier Card
+  const sortedCommanders = [...activeOfficers].sort((a, b) => (RANK_META[b.rank]?.level || 0) - (RANK_META[a.rank]?.level || 0));
+  if (sortedCommanders.length > 0) {
+    const topCmd = sortedCommanders[0];
+    setTxt('hero-commander-name', `${(topCmd.icName || 'COMANDANTE').toUpperCase()} (${topCmd.badge || '#001'})`);
+  }
+
+  // Live Topbar Radio Marquee
+  const marquee = document.getElementById('topbar-radio-marquee');
+  if (marquee && (wanted.length > 0 || cases.length > 0)) {
+    const parts = [];
+    const topWanted = wanted.find(w => !w.status || w.status === 'Buscado') || wanted[0];
+    if (topWanted) {
+      parts.push(`[10-99] ${escapeHtml(topWanted.name)} buscado (${escapeHtml(topWanted.lastSeen || 'Los Santos')})`);
+    }
+    const topCase = cases.find(c => c.statusType === 'warrant') || cases[0];
+    if (topCase) {
+      parts.push(`[${escapeHtml(topCase.id)}] ${escapeHtml(topCase.title)}`);
+    }
+    parts.push(`[10-8] ${activeOfficers.length} efectivos activos en servicio`);
+    marquee.innerHTML = parts.join(' &nbsp;•&nbsp; ');
+  }
+}
+
+function setupChatEnterKeys() {
+  const perfilInput = document.getElementById('perfil-chat-input');
+  if (perfilInput) {
+    perfilInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        window.sendPerfilChatMessage();
+      }
+    });
+  }
+  const jefInput = document.getElementById('jef-reply-input');
+  if (jefInput) {
+    jefInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        window.sendJefaturaReply();
+      }
+    });
+  }
+}
+
+function setupScrollTopButton() {
+  const btn = document.getElementById('scroll-top-btn');
+  if (!btn) return;
+  const toggle = () => {
+    const show = window.scrollY > 480;
+    btn.classList.toggle('hidden', !show);
+    btn.classList.toggle('flex', show);
+  };
+  window.addEventListener('scroll', toggle, { passive: true });
+  toggle();
+}
 
 // --- DISCORD OAUTH2 AUTHENTICATION & ROLE VERIFICATION ENGINE ---
 const DISCORD_CLIENT_ID = "1271954022139691038";
@@ -660,6 +773,11 @@ function updateDiscordAuthUI() {
     document.body.classList.add("is-detective-auth");
     if (topbarAvatar) topbarAvatar.src = currentDiscordUser.avatar || "https://cdn.discordapp.com/embed/avatars/0.png";
     if (topbarName) topbarName.textContent = currentDiscordUser.username || "Detective Autorizado";
+    const topbarRoleLabel = document.getElementById("topbar-discord-role-label");
+    if (topbarRoleLabel) {
+      const rMeta = RANK_META[currentDiscordUser.rankKey] || {};
+      topbarRoleLabel.textContent = (rMeta.label || currentDiscordUser.role || "VERIFICADO").toUpperCase();
+    }
 
     // Show Jefatura topbar button only for high command
     if (topbarJefaturaBtn) {
@@ -769,6 +887,8 @@ function updateDiscordAuthUI() {
   // Panel privado Mi Subdivisión (#unidades) + Cadena de Mando dinámica
   renderSubdivisionPrivatePanel();
   renderMandoGrid();
+  if (typeof _refreshPerfilAndMessages === 'function') _refreshPerfilAndMessages();
+  if (typeof updateLivePortalMetrics === 'function') updateLivePortalMetrics();
 }
 
 // --- HELPER: map division string → subdivision ID ---
@@ -824,9 +944,9 @@ function renderAgentDivisionPanel() {
   const allReports = typeof getActiveConfidentialReports === 'function' ? getActiveConfidentialReports() : [];
   const myReports = hasPermission('view_reports')
     ? allReports.filter(r => {
-        const rt = (r.title || '').toLowerCase() + (r.summary || '').toLowerCase();
+        const rt = (r.title || '').toLowerCase() + ' ' + (r.summary || '').toLowerCase();
         return rt.includes(subdivId) || rt.includes(subdiv.code?.toLowerCase() || '') ||
-               (r.author === currentDiscordUser.username);
+               (r.authorId === currentDiscordUser.id) || (r.leadDetective === currentDiscordUser.username);
       })
     : [];
 
@@ -842,7 +962,7 @@ function renderAgentDivisionPanel() {
   const savedNotes = localStorage.getItem(notesKey) || '';
 
   const badgeColorMap = {
-    rhd: 'red', gnd: 'amber', csi: 'blue', cid: 'emerald', iad: 'purple', ccd: 'cyan'
+    rhd: 'red', gnd: 'amber', csi: 'blue', cid: 'emerald', iad: 'purple', ccd: 'cyan', swat: 'emerald'
   };
   const bc = badgeColorMap[subdivId] || 'amber';
   const borderColor = `border-${bc}-500/40`;
@@ -959,11 +1079,11 @@ function renderAgentDivisionPanel() {
               ${myReports.map(r => `
                 <div class="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-900/60 border border-slate-800 hover:border-red-500/30 transition-colors">
                   <div class="overflow-hidden">
-                    <span class="text-[9px] font-mono text-red-400 font-bold">${r.code || 'INF-CONF'}</span>
-                    <p class="text-xs font-bold text-white truncate font-conthrax">${r.title}</p>
-                    <span class="text-[10px] text-slate-500 font-mono">Por: ${r.author || '—'}</span>
+                    <span class="text-[9px] font-mono text-red-400 font-bold">${escapeHtml(r.id || 'INF-CONF')}</span>
+                    <p class="text-xs font-bold text-white truncate font-conthrax">${escapeHtml(r.title)}</p>
+                    <span class="text-[10px] text-slate-500 font-mono">Por: ${escapeHtml(r.leadDetective || '—')}</span>
                   </div>
-                  <button onclick="viewConfidentialReport('${r.id}')"
+                  <button onclick="openConfidentialReport('${escapeHtml(r.id)}')"
                     class="px-2 py-1 rounded-lg bg-red-500/10 hover:bg-red-600 text-red-400 hover:text-white font-conthrax text-[10px] font-bold transition-colors shrink-0 border border-red-500/30">
                     Ver
                   </button>
@@ -1042,7 +1162,7 @@ function renderAgentDivisionPanel() {
       <textarea id="agent-division-notes-area" rows="3"
         placeholder="Notas personales, observaciones de turno, pistas pendientes de verificar..."
         class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2.5 text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-purple-500 transition-colors custom-scroll resize-none"
-      >${savedNotes}</textarea>
+      >${escapeHtml(savedNotes)}</textarea>
     </div>
   `;
 
@@ -1284,6 +1404,7 @@ function saveReportChanges() {
   audioEngine.playAlertSound();
   closeReportEditor();
   renderCases(getActiveCasesList());
+  if (typeof updateLivePortalMetrics === 'function') updateLivePortalMetrics();
 
   // If dossier was open, update it
   const caseModal = document.getElementById("case-modal");
@@ -1292,14 +1413,19 @@ function saveReportChanges() {
   }
 }
 
-window.deleteReportCase = function() {
+window.deleteReportCase = async function() {
   if (!hasPermission('delete_cases')) {
     showToast("⛔ No ostentas permiso para eliminar expedientes policiales.");
     audioEngine.playRadioBeep();
     return;
   }
   if (!currentEditingCaseId) return;
-  if (!confirm(`¿Está seguro de eliminar permanentemente el expediente ${currentEditingCaseId}?`)) return;
+  const ok = await askTacticalConfirm({
+    title: "Eliminar Expediente",
+    message: `¿Está seguro de eliminar permanentemente el expediente ${currentEditingCaseId}? Esta acción purgará el archivo judicial.`,
+    confirmLabel: "Eliminar Expediente"
+  });
+  if (!ok) return;
 
   dbDeleteCase(currentEditingCaseId);
   const cases = getActiveCasesList().filter(item => item.id !== currentEditingCaseId);
@@ -1311,6 +1437,7 @@ window.deleteReportCase = function() {
   closeReportEditor();
   closeModal("case-modal");
   renderCases(getActiveCasesList());
+  if (typeof updateLivePortalMetrics === 'function') updateLivePortalMetrics();
   showToast(`🗑️ Expediente ${currentEditingCaseId} eliminado del archivo.`);
 };
 
@@ -1444,47 +1571,53 @@ function renderCases(casesToRender) {
   casesToRender.forEach(c => {
     let statusBadge = "";
     if (c.statusType === "active") {
-      statusBadge = `<span class="stamp-active text-xs">⚠️ ${c.status}</span>`;
+      statusBadge = `<span class="stamp-active text-xs">⚠️ ${escapeHtml(c.status)}</span>`;
     } else if (c.statusType === "warrant") {
-      statusBadge = `<span class="stamp-warrant text-xs">🎯 ${c.status}</span>`;
+      statusBadge = `<span class="stamp-warrant text-xs">🎯 ${escapeHtml(c.status)}</span>`;
     } else if (c.statusType === "solved") {
-      statusBadge = `<span class="stamp-solved text-xs">✓ ${c.status}</span>`;
+      statusBadge = `<span class="stamp-solved text-xs">✓ ${escapeHtml(c.status)}</span>`;
+    } else if (c.statusType === "trial") {
+      statusBadge = `<span class="stamp-active text-xs border-purple-400 text-purple-300 bg-purple-500/10">⚖️ ${escapeHtml(c.status)}</span>`;
     }
 
     const card = document.createElement("div");
     card.className = "case-folder rounded-xl p-6 border border-slate-800 shadow-xl flex flex-col justify-between cursor-pointer group";
     card.onclick = () => openCaseModal(c.id);
 
+    const imgUrl = safeImageUrl(c.image, "https://images.unsplash.com/photo-1541872703-74c5e44368f9?auto=format&fit=crop&w=800&q=80");
+
     card.innerHTML = `
       <div>
         <div class="flex items-start justify-between gap-3 mb-4">
           <div>
-            <span class="text-xs font-conthrax text-amber-400/90 tracking-wider font-semibold block mb-1">${c.id} // ${c.division}</span>
-            <h3 class="text-xl font-bold text-white font-gobold tracking-wide group-hover:text-amber-400 transition-colors">${c.title}</h3>
+            <span class="text-xs font-conthrax text-amber-400/90 tracking-wider font-semibold block mb-1">${escapeHtml(c.id)} // ${escapeHtml(c.division)}</span>
+            <h3 class="text-xl font-bold text-white font-gobold tracking-wide group-hover:text-amber-400 transition-colors">${escapeHtml(c.title)}</h3>
           </div>
           <div>${statusBadge}</div>
         </div>
 
-        <div class="relative h-44 w-full rounded-lg overflow-hidden mb-4 border border-slate-700/60">
-          <img src="${c.image}" alt="${c.title}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-80 group-hover:opacity-100">
+        <div class="relative h-44 w-full rounded-lg overflow-hidden mb-4 border border-slate-700/60 bg-slate-950">
+          <img src="${imgUrl}" alt="${escapeHtml(c.title)}" loading="lazy"
+            onerror="this.src='https://images.unsplash.com/photo-1541872703-74c5e44368f9?auto=format&fit=crop&w=800&q=80'"
+            class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-80 group-hover:opacity-100">
           <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent"></div>
           <div class="absolute bottom-2 left-3 text-xs font-mono text-slate-300 flex items-center gap-1.5 bg-black/60 px-2 py-1 rounded backdrop-blur-sm">
             <i data-lucide="map-pin" class="w-3.5 h-3.5 text-red-400"></i>
-            <span>${c.location}</span>
+            <span>${escapeHtml(c.location)}</span>
           </div>
         </div>
 
-        <p class="text-slate-400 text-sm line-clamp-2 mb-4 leading-relaxed">${c.summary}</p>
+        <p class="text-slate-400 text-sm line-clamp-2 mb-4 leading-relaxed">${escapeHtml(c.summary)}</p>
       </div>
 
       <div class="pt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-mono text-slate-400">
-        <div class="flex items-center gap-1.5">
-          <i data-lucide="shield-alert" class="w-4 h-4 text-amber-500"></i>
-          <span>${c.leadDetective}</span>
+        <div class="flex items-center gap-1.5 min-w-0">
+          <i data-lucide="shield-alert" class="w-4 h-4 text-amber-500 shrink-0"></i>
+          <span class="truncate">${escapeHtml(c.leadDetective)}</span>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 shrink-0">
           ${hasPermission('edit_cases') ? `
-            <button onclick="event.stopPropagation(); openReportEditor('${c.id}')" class="px-2.5 py-1 rounded bg-blue-600/30 hover:bg-blue-600 border border-blue-500/50 text-blue-300 hover:text-white font-conthrax text-[10px] transition-colors flex items-center gap-1 shadow">
+            <button onclick="event.stopPropagation(); openReportEditor('${escapeHtml(c.id)}')" class="px-2.5 py-1 rounded bg-blue-600/30 hover:bg-blue-600 border border-blue-500/50 text-blue-300 hover:text-white font-conthrax text-[10px] transition-colors flex items-center gap-1 shadow">
               <i data-lucide="edit-3" class="w-3 h-3"></i> Editar
             </button>
           ` : ''}
@@ -1672,10 +1805,13 @@ function openCaseModal(caseId) {
           </button>
         ` : ''}
         ${hasPermission('delete_cases') ? `
-          <button onclick="deleteCaseFromModal('${c.id}')" class="px-3.5 py-2 bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-700/50 text-xs uppercase tracking-wider font-conthrax rounded-lg transition-colors flex items-center gap-1.5 shadow">
+          <button onclick="deleteCaseFromModal('${escapeHtml(c.id)}')" class="px-3.5 py-2 bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-700/50 text-xs uppercase tracking-wider font-conthrax rounded-lg transition-colors flex items-center gap-1.5 shadow">
             <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Eliminar
           </button>
         ` : ''}
+        <button onclick="copyCaseToDiscord('${escapeHtml(c.id)}')" class="px-3.5 py-2 bg-[#5865F2]/20 hover:bg-[#5865F2] text-[#a5b4fc] hover:text-white border border-[#5865F2]/40 text-xs font-conthrax font-bold rounded-lg transition-colors flex items-center gap-1.5">
+          <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copiar Discord
+        </button>
         <button onclick="window.print()" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono rounded-lg transition-colors flex items-center gap-1.5">
           <i data-lucide="printer" class="w-3.5 h-3.5"></i> Imprimir
         </button>
@@ -1708,6 +1844,16 @@ function getActiveWantedList() {
 }
 
 let currentWantedFilter = 'all';
+let currentWantedQuery = '';
+
+function setupWantedSearch() {
+  const inp = document.getElementById('wanted-search-input');
+  if (!inp) return;
+  inp.addEventListener('input', (e) => {
+    currentWantedQuery = e.target.value || '';
+    renderMostWanted(getActiveWantedList());
+  });
+}
 
 window.filterWantedByLevel = function(filterVal) {
   currentWantedFilter = filterVal;
@@ -1735,7 +1881,7 @@ function renderMostWanted(list) {
   const countSpan = document.getElementById("wanted-count-all");
   if (countSpan) countSpan.textContent = list.length;
 
-  // Filtrado según nivel o pin
+  // Filtrado según nivel o pin + búsqueda textual
   let filtered = [...list];
   if (currentWantedFilter === 'pinned') {
     filtered = filtered.filter(w => w.isPinned);
@@ -1746,6 +1892,15 @@ function renderMostWanted(list) {
     } else {
       filtered = filtered.filter(w => Number(w.level) === lvlNum);
     }
+  }
+  const q = currentWantedQuery.toLowerCase().trim();
+  if (q) {
+    filtered = filtered.filter(w =>
+      (w.name || '').toLowerCase().includes(q) ||
+      (w.alias || '').toLowerCase().includes(q) ||
+      (w.charges || '').toLowerCase().includes(q) ||
+      (w.lastSeen || '').toLowerCase().includes(q)
+    );
   }
 
   // Ordenar: Pinned siempre primero, luego nivel descendente
@@ -1785,17 +1940,32 @@ function renderMostWanted(list) {
     else if (lvl === 4) lvlBadgeColor = "bg-orange-500/20 text-orange-400 border-orange-500/60";
     else if (lvl <= 2) lvlBadgeColor = "bg-yellow-500/20 text-yellow-300 border-yellow-500/50";
 
+    const statusUpper = String(w.status || 'Buscado').toUpperCase();
+    const isCaptured = statusUpper.includes('CAPTURADO');
+    const isDead = statusUpper.includes('ABATIDO');
+    const stampBadge = isCaptured
+      ? `<span class="stamp-solved text-[10px]">CAPTURADO</span>`
+      : isDead
+      ? `<span class="px-2 py-0.5 rounded bg-slate-900/90 text-slate-300 border border-slate-500/60 font-conthrax font-bold text-[10px]">ABATIDO</span>`
+      : `<span class="stamp-classified text-[10px]">SE BUSCA</span>`;
+
+    const photoUrl = safeImageUrl(w.photo, "https://cdn.discordapp.com/embed/avatars/0.png");
+    const safeNameArg = String(w.name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const safeAliasArg = String(w.alias || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
     card.innerHTML = `
       <div>
         <!-- Photo Container -->
         <div class="relative h-64 w-full overflow-hidden bg-slate-950">
-          <img src="${w.photo}" alt="${w.name}" class="w-full h-full object-cover filter grayscale contrast-125 group-hover:grayscale-0 group-hover:scale-105 transition-all duration-500">
+          <img src="${photoUrl}" alt="${escapeHtml(w.name)}" loading="lazy"
+            onerror="this.src='https://cdn.discordapp.com/embed/avatars/0.png'"
+            class="w-full h-full object-cover filter grayscale contrast-125 group-hover:grayscale-0 group-hover:scale-105 transition-all duration-500">
           <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/40 to-transparent"></div>
           
           <!-- Top Badges & Quick Action Controls -->
           <div class="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="stamp-classified text-[10px]">SE BUSCA</span>
+              ${stampBadge}
               ${w.isPinned ? `
                 <span class="px-2 py-0.5 rounded bg-amber-500 text-black font-conthrax font-extrabold text-[9px] tracking-wider shadow-md flex items-center gap-1">
                   <i data-lucide="pin" class="w-2.5 h-2.5"></i> FIJADO
@@ -1805,15 +1975,15 @@ function renderMostWanted(list) {
 
             ${canManageWanted ? `
               <div class="flex items-center gap-1 bg-black/75 p-1 rounded-lg backdrop-blur-sm border border-slate-700/80">
-                <button onclick="toggleWantedPin('${w.id}')" title="${w.isPinned ? 'Desfijar de la cabecera' : 'Fijar en cabecera'}"
+                <button onclick="toggleWantedPin('${escapeHtml(w.id)}')" title="${w.isPinned ? 'Desfijar de la cabecera' : 'Fijar en cabecera'}"
                   class="p-1 rounded hover:bg-slate-800 text-amber-400 hover:text-amber-300 transition-colors">
                   <i data-lucide="${w.isPinned ? 'pin-off' : 'pin'}" class="w-3.5 h-3.5"></i>
                 </button>
-                <button onclick="openWantedEditor('${w.id}')" title="Editar ficha de fugitivo"
+                <button onclick="openWantedEditor('${escapeHtml(w.id)}')" title="Editar ficha de fugitivo"
                   class="p-1 rounded hover:bg-slate-800 text-slate-300 hover:text-white transition-colors">
                   <i data-lucide="edit-3" class="w-3.5 h-3.5"></i>
                 </button>
-                <button onclick="deleteWantedTarget('${w.id}')" title="Eliminar del registro judicial"
+                <button onclick="deleteWantedTarget('${escapeHtml(w.id)}')" title="Eliminar del registro judicial"
                   class="p-1 rounded hover:bg-red-950 text-red-400 hover:text-red-300 transition-colors">
                   <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                 </button>
@@ -1823,13 +1993,13 @@ function renderMostWanted(list) {
 
           <!-- Danger Level Badge -->
           <div class="absolute top-11 right-2.5 font-conthrax text-[10px] font-extrabold px-2 py-0.5 rounded border ${lvlBadgeColor} backdrop-blur-sm">
-            NVL ${lvl} // ${w.dangerLevel || 'BUSCADO'}
+            NVL ${lvl} // ${escapeHtml(w.dangerLevel || 'BUSCADO')}
           </div>
 
           <!-- Name & Alias -->
           <div class="absolute bottom-3 left-4 right-4">
-            <p class="text-xs font-conthrax text-amber-400 tracking-wider">ALIAS: "${w.alias}"</p>
-            <h3 class="text-xl font-black text-white font-gobold tracking-wide leading-tight">${w.name}</h3>
+            <p class="text-xs font-conthrax text-amber-400 tracking-wider">ALIAS: "${escapeHtml(w.alias)}"</p>
+            <h3 class="text-xl font-black text-white font-gobold tracking-wide leading-tight">${escapeHtml(w.name)}</h3>
           </div>
         </div>
 
@@ -1837,29 +2007,33 @@ function renderMostWanted(list) {
         <div class="p-4 space-y-3 font-conthrax text-xs">
           <div class="bg-amber-500/10 border border-amber-500/30 rounded-lg p-2.5 flex items-center justify-between">
             <span class="text-[11px] text-slate-300">RECOMPENSA:</span>
-            <span class="text-base font-black text-amber-400 font-mono">${w.bounty}</span>
+            <span class="text-base font-black text-amber-400 font-mono">${escapeHtml(w.bounty)}</span>
           </div>
 
           <div>
             <span class="text-[10px] text-slate-400 uppercase block mb-1 font-bold">Cargos Imputados:</span>
-            <p class="text-[11px] text-slate-200 font-mono bg-slate-950/70 p-2 rounded border border-slate-800 leading-relaxed">${w.charges}</p>
+            <p class="text-[11px] text-slate-200 font-mono bg-slate-950/70 p-2 rounded border border-slate-800 leading-relaxed">${escapeHtml(w.charges)}</p>
           </div>
 
           <div>
             <span class="text-[10px] text-slate-400 uppercase block mb-1 font-bold">Último Avistamiento:</span>
             <p class="text-[11px] text-red-300 font-mono flex items-center gap-1.5">
-              <i data-lucide="crosshair" class="w-3.5 h-3.5 text-red-400 shrink-0"></i> ${w.lastSeen || 'Desconocido'}
+              <i data-lucide="crosshair" class="w-3.5 h-3.5 text-red-400 shrink-0"></i> ${escapeHtml(w.lastSeen || 'Desconocido')}
             </p>
           </div>
 
-          ${w.notes ? `<p class="text-slate-400 text-[11px] italic border-l-2 border-amber-500/40 pl-2 mt-2 leading-relaxed">${w.notes}</p>` : ''}
+          ${w.notes ? `<p class="text-slate-400 text-[11px] italic border-l-2 border-amber-500/40 pl-2 mt-2 leading-relaxed">${escapeHtml(w.notes)}</p>` : ''}
         </div>
       </div>
 
       <!-- Action Button -->
-      <div class="p-4 pt-0">
-        <button onclick="reportWantedTarget('${w.name}', '${w.alias}')" class="w-full py-2.5 bg-red-600/90 hover:bg-red-500 text-white font-conthrax font-bold text-xs uppercase tracking-wider rounded-lg transition-colors flex items-center justify-center gap-2 shadow-lg shadow-red-950/50">
-          <i data-lucide="send" class="w-3.5 h-3.5"></i> Aportar Datos Anónimos
+      <div class="p-4 pt-0 flex items-center gap-2">
+        <button onclick="openWantedDetailModal('${escapeHtml(w.id)}')" title="Ver ficha completa"
+          class="px-3 py-2.5 bg-slate-900 hover:bg-slate-800 text-amber-300 border border-amber-500/30 font-conthrax font-bold text-xs uppercase rounded-lg transition-colors flex items-center justify-center gap-1.5 shrink-0">
+          <i data-lucide="file-text" class="w-3.5 h-3.5"></i> Ficha
+        </button>
+        <button onclick="reportWantedTarget('${safeNameArg}', '${safeAliasArg}')" class="flex-1 py-2.5 bg-red-600/90 hover:bg-red-500 text-white font-conthrax font-bold text-xs uppercase tracking-wider rounded-lg transition-colors flex items-center justify-center gap-2 shadow-lg shadow-red-950/50">
+          <i data-lucide="send" class="w-3.5 h-3.5"></i> Aportar Datos
         </button>
       </div>
     `;
@@ -1921,7 +2095,19 @@ window.openWantedEditor = function(wantedId = null) {
   }
 
   modal.classList.remove("hidden");
+  updateWantedLevelPreview();
   lucide.createIcons();
+};
+
+window.updateWantedLevelPreview = function() {
+  const sel = document.getElementById("wanted-edit-level");
+  if (!sel) return;
+  const lvl = Number(sel.value) || 3;
+  sel.classList.remove("border-red-500", "border-orange-500", "border-amber-500", "border-yellow-500", "border-slate-700");
+  if (lvl >= 5) sel.classList.add("border-red-500");
+  else if (lvl === 4) sel.classList.add("border-orange-500");
+  else if (lvl === 3) sel.classList.add("border-amber-500");
+  else sel.classList.add("border-yellow-500");
 };
 
 window.saveWantedTarget = function(event) {
@@ -1989,6 +2175,7 @@ window.saveWantedTarget = function(event) {
   );
 
   renderMostWanted(getActiveWantedList());
+  if (typeof updateLivePortalMetrics === 'function') updateLivePortalMetrics();
 };
 
 window.toggleWantedPin = function(wantedId) {
@@ -2003,8 +2190,13 @@ window.toggleWantedPin = function(wantedId) {
   renderMostWanted(getActiveWantedList());
 };
 
-window.deleteWantedTarget = function(wantedId) {
-  if (!confirm(`¿Está seguro de eliminar definitivamente al fugitivo ${wantedId} del tablón judicial?`)) return;
+window.deleteWantedTarget = async function(wantedId) {
+  const ok = await askTacticalConfirm({
+    title: "Eliminar Orden de Captura",
+    message: `¿Está seguro de eliminar definitivamente al fugitivo ${wantedId} del tablón judicial?`,
+    confirmLabel: "Eliminar Fugitivo"
+  });
+  if (!ok) return;
 
   dbDeleteWanted(wantedId);
   audioEngine.playRadioBeep();
@@ -2019,6 +2211,7 @@ window.deleteWantedTarget = function(wantedId) {
   );
 
   renderMostWanted(getActiveWantedList());
+  if (typeof updateLivePortalMetrics === 'function') updateLivePortalMetrics();
 };
 
 window.deleteWantedTargetFromModal = function() {
@@ -2238,8 +2431,8 @@ function renderSubdivisionPrivatePanel() {
   const allReports = typeof getActiveConfidentialReports === 'function' ? getActiveConfidentialReports() : [];
   const myReports = hasPermission('view_reports')
     ? allReports.filter(r => {
-        const rt = (r.title || '').toLowerCase() + (r.summary || '').toLowerCase();
-        return rt.includes(subdivId) || rt.includes((subdiv.code || '').toLowerCase()) || (r.author === currentDiscordUser.username);
+        const rt = (r.title || '').toLowerCase() + ' ' + (r.summary || '').toLowerCase();
+        return rt.includes(subdivId) || rt.includes((subdiv.code || '').toLowerCase()) || (r.authorId === currentDiscordUser.id) || (r.leadDetective === currentDiscordUser.username);
       })
     : [];
 
@@ -2252,7 +2445,7 @@ function renderSubdivisionPrivatePanel() {
   const notesKey = `dd_div_notes_${currentDiscordUser.id}_${subdivId}`;
   const savedNotes = localStorage.getItem(notesKey) || '';
 
-  const colorMap = { rhd:'red', gnd:'amber', csi:'blue', cid:'emerald', iad:'purple', ccd:'cyan' };
+  const colorMap = { rhd:'red', gnd:'amber', csi:'blue', cid:'emerald', iad:'purple', ccd:'cyan', swat:'emerald' };
   const bc = colorMap[subdivId] || 'amber';
 
   authorizedView.innerHTML = `
@@ -2340,10 +2533,10 @@ function renderSubdivisionPrivatePanel() {
                 ${myReports.map(r => `
                   <div class="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-900/60 border border-slate-800 hover:border-red-500/30 transition-colors">
                     <div class="overflow-hidden">
-                      <span class="text-[9px] font-mono text-red-400 font-bold">${r.code||'INF-CONF'}</span>
-                      <p class="text-xs font-bold text-white truncate font-conthrax">${r.title}</p>
+                      <span class="text-[9px] font-mono text-red-400 font-bold">${escapeHtml(r.id || 'INF-CONF')}</span>
+                      <p class="text-xs font-bold text-white truncate font-conthrax">${escapeHtml(r.title)}</p>
                     </div>
-                    <button onclick="viewConfidentialReport('${r.id}')" class="px-2 py-1 rounded-lg bg-red-500/10 hover:bg-red-600 text-red-400 hover:text-white font-conthrax text-[10px] font-bold transition-colors shrink-0 border border-red-500/30">Ver</button>
+                    <button onclick="openConfidentialReport('${escapeHtml(r.id)}')" class="px-2 py-1 rounded-lg bg-red-500/10 hover:bg-red-600 text-red-400 hover:text-white font-conthrax text-[10px] font-bold transition-colors shrink-0 border border-red-500/30">Ver</button>
                   </div>`).join('')}
               </div>` : `<p class="text-xs font-conthrax text-slate-500 text-center py-4">Sin informes clasificados en ${subdiv.code}.</p>`}
           </div>` : ''}
@@ -2399,7 +2592,7 @@ function renderSubdivisionPrivatePanel() {
         <textarea id="agent-division-notes-area" rows="3"
           placeholder="Notas personales, observaciones de turno, pistas pendientes..."
           class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2.5 text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-purple-500 transition-colors custom-scroll resize-none"
-        >${savedNotes}</textarea>
+        >${escapeHtml(savedNotes)}</textarea>
       </div>
     </div>
   `;
@@ -2691,9 +2884,32 @@ function reportWantedTarget(name, alias) {
 }
 
 // --- ANONYMOUS CRIME TIP FORM ---
+window.setTipLocationPreset = function(zone) {
+  const input = document.getElementById("tip-location");
+  if (!input) return;
+  audioEngine.playKeyClick();
+  input.value = zone + " — ";
+  input.focus();
+};
+
 function setupTipForm() {
   const form = document.getElementById("anonymous-tip-form");
   if (!form) return;
+
+  const descInput = document.getElementById("tip-description");
+  const counterEl = document.getElementById("tip-desc-counter");
+  const updateCounter = () => {
+    if (!descInput || !counterEl) return;
+    const len = descInput.value.length;
+    counterEl.textContent = `${len} / 1200`;
+    counterEl.classList.toggle("text-amber-400", len >= 80 && len < 1100);
+    counterEl.classList.toggle("text-red-400", len >= 1100);
+    counterEl.classList.toggle("text-slate-500", len < 80);
+  };
+  if (descInput) {
+    descInput.addEventListener("input", updateCounter);
+    updateCounter();
+  }
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -2726,6 +2942,7 @@ function setupTipForm() {
     // Show confirmation modal
     showTipReceiptModal(tipData);
     form.reset();
+    updateCounter();
   });
 }
 
@@ -2889,23 +3106,32 @@ function saveConfidentialReports(list) {
   } catch (e) {}
 }
 
+window.getConfidentialReports = getActiveConfidentialReports;
+
+let currentConfCategory = "all";
+let currentConfQuery = "";
+
+function applyConfidentialFilters() {
+  const all = getActiveConfidentialReports();
+  const q = currentConfQuery.toLowerCase().trim();
+  const filtered = all.filter(r => {
+    const matchCat = currentConfCategory === "all" || r.category === currentConfCategory;
+    if (!matchCat) return false;
+    if (!q) return true;
+    return (r.id || '').toLowerCase().includes(q) ||
+      (r.title || '').toLowerCase().includes(q) ||
+      (r.summary || '').toLowerCase().includes(q) ||
+      (r.leadDetective || '').toLowerCase().includes(q);
+  });
+  renderConfidentialReports(filtered);
+}
+
 function setupInformesHub() {
   const searchInput = document.getElementById("confidential-search-input");
   if (searchInput) {
     searchInput.addEventListener("input", (e) => {
-      const q = e.target.value.toLowerCase().trim();
-      const all = getActiveConfidentialReports();
-      if (!q) {
-        renderConfidentialReports(all);
-        return;
-      }
-      const filtered = all.filter(r => 
-        r.id.toLowerCase().includes(q) ||
-        r.title.toLowerCase().includes(q) ||
-        r.summary.toLowerCase().includes(q) ||
-        r.leadDetective.toLowerCase().includes(q)
-      );
-      renderConfidentialReports(filtered);
+      currentConfQuery = e.target.value || "";
+      applyConfidentialFilters();
     });
   }
 }
@@ -2922,25 +3148,25 @@ window.switchInformesTab = function(tabName) {
   lucide.createIcons();
 };
 
-window.filterConfidentialReports = function(category) {
+window.filterConfidentialReports = function(category, btnEl) {
   audioEngine.playKeyClick();
+  currentConfCategory = category || "all";
   const allBtns = document.querySelectorAll(".conf-filter-btn");
   allBtns.forEach(b => {
     b.classList.remove("bg-amber-500", "text-black");
     b.classList.add("bg-slate-800", "text-slate-300");
+    if (!btnEl && (b.getAttribute("onclick") || "").includes(`'${category}'`)) {
+      btnEl = b;
+    }
   });
 
-  if (event && event.target) {
-    event.target.classList.add("bg-amber-500", "text-black");
-    event.target.classList.remove("bg-slate-800", "text-slate-300");
+  const activeBtn = btnEl || (typeof event !== 'undefined' && event?.currentTarget);
+  if (activeBtn) {
+    activeBtn.classList.add("bg-amber-500", "text-black");
+    activeBtn.classList.remove("bg-slate-800", "text-slate-300");
   }
 
-  const all = getActiveConfidentialReports();
-  if (category === "all") {
-    renderConfidentialReports(all);
-  } else {
-    renderConfidentialReports(all.filter(r => r.category === category));
-  }
+  applyConfidentialFilters();
 };
 
 function renderConfidentialReports(reports) {
@@ -2970,29 +3196,29 @@ function renderConfidentialReports(reports) {
       <div class="glass-panel p-5 rounded-xl border border-slate-800 hover:border-amber-500/40 transition-all group flex flex-col justify-between">
         <div>
           <div class="flex items-center justify-between gap-2 mb-2">
-            <span class="text-[10px] font-conthrax text-red-400 font-bold">${r.id}</span>
+            <span class="text-[10px] font-conthrax text-red-400 font-bold">${escapeHtml(r.id)}</span>
             <span class="px-2 py-0.5 rounded text-[9px] font-conthrax font-bold border ${badgeClass}">
-              ${r.status}
+              ${escapeHtml(r.status)}
             </span>
           </div>
 
           <h4 class="text-white font-bold font-gobold text-base tracking-wide group-hover:text-amber-400 transition-colors mb-2">
-            ${r.title}
+            ${escapeHtml(r.title)}
           </h4>
 
           <p class="text-slate-400 font-mono text-xs line-clamp-3 leading-relaxed mb-4">
-            ${r.summary}
+            ${escapeHtml(r.summary)}
           </p>
         </div>
 
         <div class="pt-3 border-t border-slate-800/80 space-y-3 font-conthrax text-[11px]">
-          <div class="flex items-center justify-between text-slate-500">
-            <span>Redactor: <strong class="text-slate-300 font-normal">${r.leadDetective}</strong></span>
-            <span>${r.date}</span>
+          <div class="flex items-center justify-between text-slate-500 gap-2">
+            <span class="truncate">Redactor: <strong class="text-slate-300 font-normal">${escapeHtml(r.leadDetective)}</strong></span>
+            <span class="shrink-0">${escapeHtml(r.date)}</span>
           </div>
 
           <button 
-            onclick="openConfidentialReport('${r.id}')" 
+            onclick="openConfidentialReport('${escapeHtml(r.id)}')" 
             class="w-full py-2 rounded-lg bg-slate-900 hover:bg-amber-500 text-slate-300 hover:text-black font-bold uppercase transition-all border border-slate-700/60 hover:border-amber-500 flex items-center justify-center gap-1.5 text-[10px]"
           >
             <i data-lucide="eye" class="w-3.5 h-3.5"></i>
@@ -3031,10 +3257,19 @@ window.openConfidentialReport = function(reportId) {
   document.getElementById("view-conf-date").textContent = report.date;
   document.getElementById("view-conf-summary").textContent = report.summary;
 
+  const isOwner = Boolean(currentDiscordUser && (report.authorId === currentDiscordUser.id || report.author_id === currentDiscordUser.id));
   const editBtn = document.getElementById("view-conf-edit-btn");
   const deleteBtn = document.getElementById("view-conf-delete-btn");
-  if (editBtn) editBtn.classList.toggle("hidden", !hasPermission('edit_reports'));
-  if (deleteBtn) deleteBtn.classList.toggle("hidden", !hasPermission('delete_reports'));
+  if (editBtn) {
+    const canEdit = hasPermission('edit_reports') || isOwner;
+    editBtn.classList.toggle("hidden", !canEdit);
+    editBtn.classList.toggle("inline-flex", canEdit);
+  }
+  if (deleteBtn) {
+    const canDel = hasPermission('delete_reports');
+    deleteBtn.classList.toggle("hidden", !canDel);
+    deleteBtn.classList.toggle("inline-flex", canDel);
+  }
 
   const evidenceContainer = document.getElementById("view-conf-evidence");
   if (evidenceContainer) {
@@ -3042,7 +3277,7 @@ window.openConfidentialReport = function(reportId) {
       evidenceContainer.innerHTML = report.evidence.map(e => `
         <div class="p-2 rounded bg-slate-900/80 border border-slate-800 flex items-center gap-2 text-slate-300">
           <i data-lucide="check-circle" class="w-3.5 h-3.5 text-amber-400 shrink-0"></i>
-          <span>${e}</span>
+          <span>${escapeHtml(e)}</span>
         </div>
       `).join("");
     } else {
@@ -3053,6 +3288,8 @@ window.openConfidentialReport = function(reportId) {
   modal.classList.remove("hidden");
   lucide.createIcons();
 };
+
+window.viewConfidentialReport = window.openConfidentialReport;
 
 window.openNewConfidentialReportModal = function() {
   if (!hasPermission('create_reports')) {
@@ -3077,17 +3314,21 @@ window.openNewConfidentialReportModal = function() {
   }
 };
 
-window.openEditConfidentialReportModal = function() {
-  if (!hasPermission('edit_reports')) {
-    showToast("⛔ No tienes permiso para modificar informes clasificados.");
+window.openEditConfidentialReportModal = function(reportIdArg) {
+  const targetId = reportIdArg || currentViewingConfidentialReportId;
+  if (!targetId) return;
+  const all = getActiveConfidentialReports();
+  const report = all.find(r => r.id === targetId);
+  if (!report) return;
+
+  const isOwner = Boolean(currentDiscordUser && (report.authorId === currentDiscordUser.id || report.author_id === currentDiscordUser.id));
+  if (!hasPermission('edit_reports') && !isOwner) {
+    showToast("⛔ No tienes permiso para modificar informes clasificados de otros agentes.");
     audioEngine.playRadioBeep();
     return;
   }
-  if (!currentViewingConfidentialReportId) return;
-  const all = getActiveConfidentialReports();
-  const report = all.find(r => r.id === currentViewingConfidentialReportId);
-  if (!report) return;
 
+  currentViewingConfidentialReportId = targetId;
   closeModal("confidential-report-modal");
   const modal = document.getElementById("new-confidential-report-modal");
   if (!modal) return;
@@ -3107,14 +3348,19 @@ window.openEditConfidentialReportModal = function() {
   lucide.createIcons();
 };
 
-window.deleteConfidentialReport = function() {
+window.deleteConfidentialReport = async function() {
   if (!hasPermission('delete_reports')) {
     showToast("⛔ No ostentas permiso para eliminar informes clasificados.");
     audioEngine.playRadioBeep();
     return;
   }
   if (!currentViewingConfidentialReportId) return;
-  if (!confirm(`¿Está seguro de destruir y eliminar permanentemente el informe ${currentViewingConfidentialReportId}?`)) return;
+  const ok = await askTacticalConfirm({
+    title: "Destruir Informe Clasificado",
+    message: `¿Está seguro de destruir y eliminar permanentemente el informe ${currentViewingConfidentialReportId}?`,
+    confirmLabel: "Destruir Informe"
+  });
+  if (!ok) return;
 
   dbDeleteReport(currentViewingConfidentialReportId);
   const reports = getActiveConfidentialReports().filter(r => r.id !== currentViewingConfidentialReportId);
@@ -3227,21 +3473,21 @@ function renderAuthorizedTipsInbox() {
   container.innerHTML = tips.map(t => `
     <div class="bg-slate-950 p-4 rounded-xl border border-slate-800 text-xs font-mono space-y-2">
       <div class="flex items-center justify-between">
-        <span class="text-red-400 font-conthrax font-bold">${t.code}</span>
+        <span class="text-red-400 font-conthrax font-bold">${escapeHtml(t.code)}</span>
         <div class="flex items-center gap-2">
-          <span class="text-slate-400">${t.date}</span>
+          <span class="text-slate-400">${escapeHtml(t.date)}</span>
           ${hasPermission('delete_tips') ? `
-            <button onclick="deleteTip('${t.code}')" class="p-1 rounded hover:bg-red-950/60 text-slate-500 hover:text-red-400 transition-colors" title="Descartar / Eliminar Pista">
+            <button onclick="deleteTip('${escapeHtml(t.code)}')" class="p-1 rounded hover:bg-red-950/60 text-slate-500 hover:text-red-400 transition-colors" title="Descartar / Eliminar Pista">
               <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
             </button>
           ` : ''}
         </div>
       </div>
-      <p class="text-white font-semibold text-sm">${t.location} <span class="text-amber-400 font-conthrax text-xs">(${t.category.toUpperCase()})</span></p>
-      <p class="text-slate-300 bg-slate-900 p-3 rounded-lg leading-relaxed">${t.desc}</p>
+      <p class="text-white font-semibold text-sm">${escapeHtml(t.location)} <span class="text-amber-400 font-conthrax text-xs">(${escapeHtml((t.category || '').toUpperCase())})</span></p>
+      <p class="text-slate-300 bg-slate-900 p-3 rounded-lg leading-relaxed">${escapeHtml(t.desc)}</p>
       <div class="flex items-center justify-between text-[11px] text-slate-400 pt-1">
-        <span>Prioridad: <strong class="text-red-400 uppercase">${t.priority}</strong></span>
-        <span>Contacto: ${t.contact || 'ANÓNIMO ABSOLUTO'}</span>
+        <span>Prioridad: <strong class="text-red-400 uppercase">${escapeHtml(t.priority)}</strong></span>
+        <span>Contacto: ${escapeHtml(t.contact || 'ANÓNIMO ABSOLUTO')}</span>
       </div>
     </div>
   `).join("");
@@ -3249,13 +3495,18 @@ function renderAuthorizedTipsInbox() {
   lucide.createIcons();
 }
 
-window.deleteTip = function(tipCode) {
+window.deleteTip = async function(tipCode) {
   if (!hasPermission('delete_tips')) {
     showToast("⛔ No ostentas permiso para eliminar pistas ciudadanas.");
     audioEngine.playRadioBeep();
     return;
   }
-  if (!confirm(`¿Eliminar o descartar la pista ${tipCode}?`)) return;
+  const ok = await askTacticalConfirm({
+    title: "Descartar Pista Ciudadana",
+    message: `¿Eliminar o descartar permanentemente la pista cifrada ${tipCode}?`,
+    confirmLabel: "Descartar Pista"
+  });
+  if (!ok) return;
 
   dbDeleteTip(tipCode);
   audioEngine.playRadioBeep();
@@ -3292,7 +3543,16 @@ function setupInteractiveModals() {
     if (modal) modal.classList.add("hidden");
   };
 
-  // Close modals on clicking outside or Esc key
+  // Close modals when clicking the backdrop outside the modal dialog
+  document.querySelectorAll(".rp-modal").forEach(modal => {
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) {
+        modal.classList.add("hidden");
+      }
+    });
+  });
+
+  // Close modals on Esc key
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       document.querySelectorAll(".rp-modal").forEach(m => m.classList.add("hidden"));
@@ -3306,15 +3566,38 @@ function showToast(message) {
   if (!toastContainer) {
     toastContainer = document.createElement("div");
     toastContainer.id = "toast-container";
-    toastContainer.className = "fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none";
+    toastContainer.className = "fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none max-w-sm";
     document.body.appendChild(toastContainer);
   }
 
+  // Cap stack to 4 visible toasts
+  while (toastContainer.children.length >= 4) {
+    toastContainer.firstElementChild?.remove();
+  }
+
+  const msgStr = String(message || "");
+  let borderCls = "border-amber-500/40";
+  let iconName = "radio";
+  let iconColor = "text-amber-400";
+  if (msgStr.includes("⛔") || msgStr.includes("❌")) {
+    borderCls = "border-red-500/50";
+    iconName = "shield-alert";
+    iconColor = "text-red-400";
+  } else if (msgStr.includes("⚠️") || msgStr.includes("🔒")) {
+    borderCls = "border-orange-500/50";
+    iconName = "alert-triangle";
+    iconColor = "text-orange-400";
+  } else if (msgStr.includes("✅")) {
+    borderCls = "border-emerald-500/50";
+    iconName = "check-circle-2";
+    iconColor = "text-emerald-400";
+  }
+
   const toast = document.createElement("div");
-  toast.className = "glass-panel-gold px-4 py-3 rounded-lg border border-amber-500/40 text-xs font-mono text-white shadow-2xl flex items-center gap-3 animate-fade-in pointer-events-auto";
+  toast.className = `glass-panel-gold px-4 py-3 rounded-lg border ${borderCls} text-xs font-mono text-white shadow-2xl flex items-center gap-3 animate-fade-in pointer-events-auto`;
   toast.innerHTML = `
-    <i data-lucide="radio" class="w-4 h-4 text-amber-400 animate-pulse"></i>
-    <span>${message}</span>
+    <i data-lucide="${iconName}" class="w-4 h-4 ${iconColor} shrink-0"></i>
+    <span class="leading-snug">${escapeHtml(msgStr)}</span>
   `;
 
   toastContainer.appendChild(toast);
@@ -3929,7 +4212,7 @@ window.saveRankEditor = function(event) {
   updateDiscordAuthUI();
 };
 
-window.deleteRank = function(rankId, rankLabel, officersCount = 0) {
+window.deleteRank = async function(rankId, rankLabel, officersCount = 0) {
   if (!hasPermission('manage_ranks')) {
     showToast("⛔ No tienes permiso para eliminar rangos.");
     return;
@@ -3947,7 +4230,12 @@ window.deleteRank = function(rankId, rankLabel, officersCount = 0) {
     warning += `\n\n⚠️ ATENCIÓN: Hay ${officersCount} oficial(es) asignados a este rango. Serán transferidos automáticamente al rango "Aspirante" sin acceso.`;
   }
 
-  if (!confirm(warning)) return;
+  const ok = await askTacticalConfirm({
+    title: "Eliminar Rango del Escalafón",
+    message: warning,
+    confirmLabel: "Eliminar Rango"
+  });
+  if (!ok) return;
 
   const roster = getJefaturaRoster();
   let reassigned = 0;
@@ -4111,17 +4399,21 @@ function renderJefaturaRoster(agents) {
 }
 
 // --- ROSTER FILTER & SEARCH ---
-window.filterJefaturaRoster = function(filterKey) {
+window.filterJefaturaRoster = function(filterKey, btnEl) {
   audioEngine.playKeyClick();
 
   // Update button styles
   document.querySelectorAll(".jef-filter-btn").forEach(b => {
     b.classList.remove("bg-amber-500", "text-black");
     b.classList.add("bg-slate-800", "text-slate-300");
+    if (!btnEl && (b.getAttribute("onclick") || "").includes(`'${filterKey}'`)) {
+      btnEl = b;
+    }
   });
-  if (event && event.target) {
-    event.target.classList.add("bg-amber-500", "text-black");
-    event.target.classList.remove("bg-slate-800", "text-slate-300");
+  const activeBtn = btnEl || (typeof event !== 'undefined' && event?.currentTarget);
+  if (activeBtn) {
+    activeBtn.classList.add("bg-amber-500", "text-black");
+    activeBtn.classList.remove("bg-slate-800", "text-slate-300");
   }
 
   const all = getJefaturaRoster();
@@ -4191,7 +4483,25 @@ window.openAgentEditor = function(discordId) {
   document.getElementById("edit-agent-user-id").value        = agent.discordId;
   document.getElementById("edit-agent-icname").value         = agent.icName || "";
   document.getElementById("edit-agent-badge").value          = agent.badge || "";
-  document.getElementById("edit-agent-division").value       = agent.division || "Sin Asignar // En Evaluación";
+  const divSelect = document.getElementById("edit-agent-division");
+  if (divSelect) {
+    const targetDiv = agent.division || "Sin Asignar // En Evaluación";
+    divSelect.value = targetDiv;
+    if (divSelect.value !== targetDiv) {
+      // Map by subdivision code if format differs (e.g. 'RHD — Homicidios y Robos')
+      const sid = getSubdivisionIdFromDivision(targetDiv);
+      const matchedOpt = sid ? Array.from(divSelect.options).find(o => o.value.toUpperCase().startsWith(sid.toUpperCase())) : null;
+      if (matchedOpt) {
+        divSelect.value = matchedOpt.value;
+      } else {
+        const opt = document.createElement('option');
+        opt.value = targetDiv;
+        opt.textContent = targetDiv;
+        divSelect.appendChild(opt);
+        divSelect.value = targetDiv;
+      }
+    }
+  }
   document.getElementById("edit-agent-status").value         = agent.status || "Pendiente";
   document.getElementById("edit-agent-discord-tag").value    = agent.discordTag || "";
   document.getElementById("edit-agent-notes").value          = agent.notes || "";
@@ -4324,11 +4634,17 @@ window.kickAgentFromModal = function() {
   closeModal("agent-editor-modal");
 };
 
-window.quickKickAgent = function(discordId, icName) {
+window.quickKickAgent = async function(discordId, icName) {
   if (!hasPermission('kick_agents')) {
     showToast("⛔ Solo oficiales con permiso de Expulsión pueden dar de baja a miembros.");
     return;
   }
+  const ok = await askTacticalConfirm({
+    title: "Expulsar Oficial del Cuerpo",
+    message: `¿Confirmas la expulsión inmediata de ${icName}? Se revocarán todos sus accesos y pasará al estado Expulsado.`,
+    confirmLabel: "Expulsar Oficial"
+  });
+  if (!ok) return;
   audioEngine.playAlertSound();
 
   const roster = getJefaturaRoster();
@@ -4485,12 +4801,22 @@ function renderAuditLogs() {
   const container = document.getElementById("jefatura-audit-list");
   if (!container) return;
 
-  const logs = getAuditLogs();
+  const q = (document.getElementById("audit-search-input")?.value || "").toLowerCase().trim();
+  const allLogs = getAuditLogs();
+  const logs = q
+    ? allLogs.filter(l =>
+        (l.action || "").toLowerCase().includes(q) ||
+        (l.agentName || "").toLowerCase().includes(q) ||
+        (l.detail || "").toLowerCase().includes(q) ||
+        (l.commander || "").toLowerCase().includes(q)
+      )
+    : allLogs;
+
   if (logs.length === 0) {
     container.innerHTML = `
       <div class="text-center py-10 text-slate-500 font-conthrax text-xs">
         <i data-lucide="clipboard-list" class="w-8 h-8 mx-auto mb-2 opacity-30"></i>
-        No hay entradas de auditoría registradas todavía.
+        ${q ? 'No se encontraron registros de auditoría con ese filtro.' : 'No hay entradas de auditoría registradas todavía.'}
       </div>
     `;
     lucide.createIcons();
@@ -4538,11 +4864,17 @@ function renderAuditLogs() {
   lucide.createIcons();
 }
 
-window.clearAuditLogs = function() {
+window.clearAuditLogs = async function() {
   if (!hasPermission('manage_audit')) {
     showToast("⛔ Solo oficiales con permiso de Auditoría pueden limpiar el historial.");
     return;
   }
+  const ok = await askTacticalConfirm({
+    title: "Purgar Registro de Auditoría",
+    message: "¿Deseas eliminar todas las entradas del historial de decisiones de mando? Esta acción no se puede deshacer.",
+    confirmLabel: "Limpiar Historial"
+  });
+  if (!ok) return;
   dbClearAuditLogs();
   renderAuditLogs();
   showToast("🗑️ Historial de auditoría limpiado.");
@@ -4630,11 +4962,13 @@ window.switchJefaturaTab = function(tab) {
 // ============================================================
 
 const SUBDIVISION_META = {
-  'RHD':  { label: 'RHD — Homicidios y Robos',       color: 'red',     icon: '🔴', bg: 'bg-red-900/30',    border: 'border-red-500/40'    },
-  'GND':  { label: 'GND — Narcóticos y Pandillas',    color: 'purple',  icon: '🟣', bg: 'bg-purple-900/30', border: 'border-purple-500/40' },
-  'AIB':  { label: 'AIB — Asuntos Internos',          color: 'amber',   icon: '🟡', bg: 'bg-amber-900/30',  border: 'border-amber-500/40'  },
-  'CSI':  { label: 'CSI — Escena del Crimen',         color: 'cyan',    icon: '🔵', bg: 'bg-cyan-900/30',   border: 'border-cyan-500/40'   },
-  'SWAT': { label: 'SWAT — Operaciones Tácticas',     color: 'emerald', icon: '🟢', bg: 'bg-emerald-900/30',border: 'border-emerald-500/40' },
+  'RHD':  { label: 'RHD — Homicidios y Robos',        color: 'red',     icon: '🔴', bg: 'bg-red-900/30',     border: 'border-red-500/40'     },
+  'GND':  { label: 'GND — Narcóticos y Pandillas',     color: 'purple',  icon: '🟣', bg: 'bg-purple-900/30',  border: 'border-purple-500/40'  },
+  'CSI':  { label: 'CSI — Escena del Crimen',          color: 'cyan',    icon: '🔵', bg: 'bg-cyan-900/30',    border: 'border-cyan-500/40'    },
+  'CID':  { label: 'CID — Ciberdelincuencia & Fraude', color: 'emerald', icon: '🟢', bg: 'bg-emerald-900/30', border: 'border-emerald-500/40' },
+  'AIB':  { label: 'AIB — Asuntos Internos',           color: 'amber',   icon: '🟡', bg: 'bg-amber-900/30',   border: 'border-amber-500/40'   },
+  'CCD':  { label: 'CCD — Casos Fríos & Desapariciones',color: 'blue',   icon: '🔷', bg: 'bg-blue-900/30',    border: 'border-blue-500/40'    },
+  'SWAT': { label: 'SWAT — Operaciones Tácticas',      color: 'emerald', icon: '🛡️', bg: 'bg-emerald-900/30', border: 'border-emerald-500/40' },
 };
 
 function renderJefaturaSubdivisionsTab() {
@@ -4644,6 +4978,7 @@ function renderJefaturaSubdivisionsTab() {
   grid.innerHTML = Object.entries(SUBDIVISION_META).map(([key, meta]) => {
     const members = roster.filter(a => {
       const div = (a.division || '').toUpperCase();
+      if (key === 'AIB') return div.includes('AIB') || div.includes('IAD') || div.includes('ASUNTOS INTERNOS');
       return div.includes(key);
     });
     const chief = members.find(a => a.subdivisionRole === 'jefe');
@@ -4875,16 +5210,16 @@ function renderJefaturaMensajes() {
 
     return `
       <div class="p-3 rounded-xl bg-slate-900/60 border ${unread ? 'border-emerald-500/50' : 'border-slate-800'} cursor-pointer hover:bg-slate-800/60 transition-colors"
-           onclick="openJefaturaMessageThread('${agentId}', '${name.replace(/'/g,"\\'")}')">
+           onclick="openJefaturaMessageThread('${escapeHtml(agentId)}', '${escapeHtml(name.replace(/'/g,"\\'"))}')">
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-2">
-            <img src="${agent?.avatar || 'https://cdn.discordapp.com/embed/avatars/0.png'}" class="w-7 h-7 rounded-full object-cover">
-            <span class="text-white font-bold text-xs">${name}</span>
+            <img src="${safeImageUrl(agent?.avatar)}" class="w-7 h-7 rounded-full object-cover">
+            <span class="text-white font-bold text-xs">${escapeHtml(name)}</span>
             ${unread ? `<span class="px-1.5 py-0.5 rounded-full bg-emerald-500 text-white text-[9px] font-bold">${unread}</span>` : ''}
           </div>
           <span class="text-[10px] text-slate-500">${last ? new Date(last.created_at).toLocaleTimeString('es-ES', {hour:'2-digit',minute:'2-digit'}) : ''}</span>
         </div>
-        ${last ? `<p class="text-[11px] text-slate-400 mt-1 truncate">${last.from_id === 'jefatura' ? '→ ' : '← '}${last.content}</p>` : ''}
+        ${last ? `<p class="text-[11px] text-slate-400 mt-1 truncate">${last.from_id === 'jefatura' ? '→ ' : '← '}${escapeHtml(last.content)}</p>` : ''}
       </div>
     `;
   }).join('');
@@ -4912,8 +5247,8 @@ window.openJefaturaMessageThread = function(agentId, agentName) {
   const msgs = (CACHE.messages[threadKey] || []).sort((a,b) => new Date(a.created_at)-new Date(b.created_at));
   const threadHtml = msgs.map(m => `
     <div class="p-2.5 rounded-lg ${m.from_id === 'jefatura' ? 'bg-amber-900/20 border border-amber-500/20 self-end ml-8' : 'bg-slate-900 border border-slate-800 mr-8'}">
-      <p class="text-[10px] text-slate-500 mb-0.5">${m.from_id === 'jefatura' ? '👑 Jefatura' : agentName} • ${new Date(m.created_at).toLocaleString('es-ES',{hour:'2-digit',minute:'2-digit'})}</p>
-      <p class="text-white text-xs">${m.content}</p>
+      <p class="text-[10px] text-slate-500 mb-0.5">${m.from_id === 'jefatura' ? '👑 Jefatura' : escapeHtml(agentName)} • ${new Date(m.created_at).toLocaleString('es-ES',{hour:'2-digit',minute:'2-digit'})}</p>
+      <p class="text-white text-xs break-words">${escapeHtml(m.content)}</p>
     </div>
   `).join('');
 
@@ -5103,7 +5438,7 @@ function renderPerfilFaltas() {
 function renderPerfilMisInformes() {
   const container = document.getElementById('perfil-mis-informes-list');
   if (!container || !currentDiscordUser) return;
-  const all = getConfidentialReports();
+  const all = getActiveConfidentialReports();
   const mine = all.filter(r => r.authorId === currentDiscordUser.id);
   if (!mine.length) {
     container.innerHTML = '<p class="text-slate-500 py-4 text-center">Aún no has redactado ningún informe.</p>';
@@ -5113,14 +5448,17 @@ function renderPerfilMisInformes() {
     <div class="glass-panel p-4 rounded-xl border border-slate-800 flex items-start justify-between gap-3">
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-2 mb-1 flex-wrap">
-          <span class="text-[10px] font-conthrax text-red-400 font-bold">${r.code || 'INF'}</span>
-          <span class="font-bold text-white text-xs truncate">${r.title}</span>
+          <span class="text-[10px] font-conthrax text-red-400 font-bold">${escapeHtml(r.id || 'INF')}</span>
+          <span class="font-bold text-white text-xs truncate">${escapeHtml(r.title)}</span>
         </div>
-        <p class="text-slate-400 text-[11px] line-clamp-2">${r.summary || ''}</p>
-        <p class="text-slate-500 text-[10px] mt-1">${r.date || ''}</p>
+        <p class="text-slate-400 text-[11px] line-clamp-2">${escapeHtml(r.summary || '')}</p>
+        <p class="text-slate-500 text-[10px] mt-1">${escapeHtml(r.date || '')}</p>
       </div>
       <div class="flex gap-1 shrink-0">
-        <button onclick="openEditOwnReport('${r.id}')" class="px-2 py-1.5 rounded bg-blue-600/20 hover:bg-blue-600/40 border border-blue-500/30 text-blue-300 font-conthrax text-[10px] uppercase transition-all flex items-center gap-1">
+        <button onclick="openConfidentialReport('${escapeHtml(r.id)}')" title="Ver informe" class="px-2 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-conthrax text-[10px] uppercase transition-all flex items-center gap-1">
+          <i data-lucide="eye" class="w-3 h-3"></i>
+        </button>
+        <button onclick="openEditOwnReport('${escapeHtml(r.id)}')" title="Editar informe" class="px-2 py-1.5 rounded bg-blue-600/20 hover:bg-blue-600/40 border border-blue-500/30 text-blue-300 font-conthrax text-[10px] uppercase transition-all flex items-center gap-1">
           <i data-lucide="pencil" class="w-3 h-3"></i>
         </button>
       </div>
@@ -5130,15 +5468,13 @@ function renderPerfilMisInformes() {
 }
 
 window.openEditOwnReport = function(reportId) {
-  // Check the report belongs to current user
-  const report = getConfidentialReports().find(r => r.id === reportId);
+  const report = getActiveConfidentialReports().find(r => r.id === reportId);
   if (!report) return;
   if (report.authorId !== currentDiscordUser?.id && !hasPermission('edit_reports')) {
     showToast('⛔ Solo puedes editar tus propios informes.');
     return;
   }
-  // Reuse existing edit modal
-  openConfidentialReportModal(report);
+  openEditConfidentialReportModal(report.id);
 };
 
 // ============================================================
@@ -5160,7 +5496,7 @@ function renderPerfilChat() {
     return `
       <div class="p-2.5 rounded-xl max-w-[80%] ${isMine ? 'self-end bg-cyan-900/30 border border-cyan-500/20 ml-auto' : 'self-start bg-amber-900/20 border border-amber-500/20'}">
         <p class="text-[10px] text-slate-500 mb-0.5">${isMine ? 'Tú' : '👑 Jefatura'} • ${new Date(m.created_at).toLocaleString('es-ES',{hour:'2-digit',minute:'2-digit'})}</p>
-        <p class="text-white text-xs">${m.content}</p>
+        <p class="text-white text-xs break-words">${escapeHtml(m.content)}</p>
       </div>
     `;
   }).join('');
@@ -5369,7 +5705,12 @@ window.deleteFaltaFromModal = async function() {
   const faltaId = document.getElementById('falta-modal-falta-id').value;
   if (!agentId || !faltaId) return;
 
-  if (!confirm('¿Estás seguro de retirar y anular esta sanción del expediente?')) return;
+  const ok = await askTacticalConfirm({
+    title: 'Anular Sanción Disciplinaria',
+    message: '¿Estás seguro de retirar y anular esta sanción del expediente?',
+    confirmLabel: 'Retirar Falta'
+  });
+  if (!ok) return;
 
   await dbRemoveFalta(agentId, faltaId);
   addAuditLog('FALTA RETIRADA', agentId, '', `Falta ${faltaId} anulada`, currentDiscordUser?.username);
@@ -5381,7 +5722,12 @@ window.deleteFaltaFromModal = async function() {
 };
 
 window.confirmDeleteFalta = async function(agentId, faltaId, agentName) {
-  if (!confirm(`¿Deseas retirar y anular la falta aplicada a ${agentName}?`)) return;
+  const ok = await askTacticalConfirm({
+    title: 'Anular Sanción Disciplinaria',
+    message: `¿Deseas retirar y anular la falta aplicada a ${agentName}?`,
+    confirmLabel: 'Retirar Falta'
+  });
+  if (!ok) return;
   await dbRemoveFalta(agentId, faltaId);
   addAuditLog('FALTA RETIRADA', agentName, agentId, `Falta ${faltaId} anulada`, currentDiscordUser?.username);
   renderJefaturaFaltasTab();
@@ -5391,7 +5737,7 @@ window.confirmDeleteFalta = async function(agentId, faltaId, agentName) {
 };
 
 // ============================================================
-// SUBDIVISION CHIEF — MODALES SOLICITUD
+// SUBDIVISION CHIEF — MODALES SOLICITUD (TACTICAL MODALS)
 // ============================================================
 
 window.openChiefAddAgentModal = function() {
@@ -5399,14 +5745,29 @@ window.openChiefAddAgentModal = function() {
   const agent = getJefaturaRoster().find(a => a.discordId === currentDiscordUser.id);
   if (!agent || agent.subdivisionRole !== 'jefe') { showToast('⛔ Solo jefes de subdivisión.'); return; }
 
-  const discordId  = prompt('Discord ID del nuevo agente:');
-  if (!discordId) return;
-  const icName     = prompt('Nombre IC del agente:');
-  if (!icName) return;
-  const badge      = prompt('Número de Placa (#XXX):');
-  const reason     = prompt('Motivo de la solicitud de alta:') || '';
+  const modal = document.getElementById('chief-add-agent-modal');
+  if (!modal) return;
+  document.getElementById('chief-add-discord-id').value = '';
+  document.getElementById('chief-add-icname').value = '';
+  document.getElementById('chief-add-badge').value = '';
+  document.getElementById('chief-add-reason').value = '';
+  modal.classList.remove('hidden');
+  lucide?.createIcons();
+};
 
-  const subdivKey = Object.keys(SUBDIVISION_META).find(k => agent.division.includes(k)) || '';
+window.submitChiefAddAgentModal = function(event) {
+  if (event) event.preventDefault();
+  if (!currentDiscordUser) return;
+  const agent = getJefaturaRoster().find(a => a.discordId === currentDiscordUser.id);
+  if (!agent || agent.subdivisionRole !== 'jefe') { showToast('⛔ Solo jefes de subdivisión.'); return; }
+
+  const discordId = document.getElementById('chief-add-discord-id')?.value.trim();
+  const icName    = document.getElementById('chief-add-icname')?.value.trim();
+  const badge     = document.getElementById('chief-add-badge')?.value.trim();
+  const reason    = document.getElementById('chief-add-reason')?.value.trim() || '';
+  if (!discordId || !icName) { showToast('⚠️ Completa Discord ID y Nombre IC.'); return; }
+
+  const subdivKey = Object.keys(SUBDIVISION_META).find(k => (agent.division || '').toUpperCase().includes(k)) || '';
   const newAgentData = {
     discordId, discordTag: '', icName, badge: badge || '#---',
     rank: 'det1', division: agent.division, subdivisionRole: 'miembro',
@@ -5419,7 +5780,11 @@ window.openChiefAddAgentModal = function() {
     type: 'alta', chiefId: currentDiscordUser.id, chiefName: agent.icName,
     subdivision: subdivKey || agent.division,
     agentId: discordId, agentName: icName, agentData: newAgentData, reason
-  }).then(() => showToast('📥 Solicitud de alta enviada a Jefatura para aprobación.'));
+  }).then(() => {
+    closeModal('chief-add-agent-modal');
+    renderSolicitudesList();
+    showToast('📥 Solicitud de alta enviada a Jefatura para aprobación.');
+  });
 };
 
 window.openChiefRemoveAgentModal = function() {
@@ -5427,24 +5792,42 @@ window.openChiefRemoveAgentModal = function() {
   const myAgent = getJefaturaRoster().find(a => a.discordId === currentDiscordUser.id);
   if (!myAgent || myAgent.subdivisionRole !== 'jefe') { showToast('⛔ Solo jefes de subdivisión.'); return; }
 
-  const subdivKey = Object.keys(SUBDIVISION_META).find(k => myAgent.division.includes(k)) || '';
+  const subdivKey = Object.keys(SUBDIVISION_META).find(k => (myAgent.division || '').toUpperCase().includes(k)) || '';
   const myMembers = getJefaturaRoster().filter(a =>
-    a.discordId !== currentDiscordUser.id && a.division && a.division.includes(subdivKey)
+    a.discordId !== currentDiscordUser.id && a.division && a.division.toUpperCase().includes(subdivKey)
   );
   if (!myMembers.length) { showToast('⚠️ No tienes miembros en tu subdivisión.'); return; }
 
-  const names = myMembers.map((a,i) => `${i+1}. ${a.icName} (${a.badge})`).join('\n');
-  const idx = parseInt(prompt(`Miembros de ${subdivKey}:\n${names}\n\nNúmero del agente a dar de baja:`));
-  if (isNaN(idx) || idx < 1 || idx > myMembers.length) return;
+  const sel = document.getElementById('chief-remove-agent-select');
+  const modal = document.getElementById('chief-remove-agent-modal');
+  if (!sel || !modal) return;
+  sel.innerHTML = myMembers.map(a => `<option value="${escapeHtml(a.discordId)}">${escapeHtml(a.icName)} (${escapeHtml(a.badge)})</option>`).join('');
+  document.getElementById('chief-remove-reason').value = '';
+  modal.classList.remove('hidden');
+  lucide?.createIcons();
+};
 
-  const target = myMembers[idx-1];
-  const reason = prompt(`Motivo de baja de ${target.icName}:`) || '';
+window.submitChiefRemoveAgentModal = function(event) {
+  if (event) event.preventDefault();
+  if (!currentDiscordUser) return;
+  const myAgent = getJefaturaRoster().find(a => a.discordId === currentDiscordUser.id);
+  if (!myAgent || myAgent.subdivisionRole !== 'jefe') { showToast('⛔ Solo jefes de subdivisión.'); return; }
 
+  const targetId = document.getElementById('chief-remove-agent-select')?.value;
+  const reason   = document.getElementById('chief-remove-reason')?.value.trim() || '';
+  const target   = getJefaturaRoster().find(a => a.discordId === targetId);
+  if (!target) return;
+
+  const subdivKey = Object.keys(SUBDIVISION_META).find(k => (myAgent.division || '').toUpperCase().includes(k)) || '';
   dbSubmitSolicitud({
     type: 'baja', chiefId: currentDiscordUser.id, chiefName: myAgent.icName,
     subdivision: subdivKey, agentId: target.discordId, agentName: target.icName,
     agentData: null, reason
-  }).then(() => showToast('📤 Solicitud de baja enviada a Jefatura para aprobación.'));
+  }).then(() => {
+    closeModal('chief-remove-agent-modal');
+    renderSolicitudesList();
+    showToast('📤 Solicitud de baja enviada a Jefatura para aprobación.');
+  });
 };
 
 window.openAnnouncementModal = function() {
@@ -5454,99 +5837,479 @@ window.openAnnouncementModal = function() {
     showToast('⛔ Solo jefes o Jefatura pueden crear anuncios.');
     return;
   }
-  const title   = prompt('Título del anuncio:');
-  if (!title) return;
-  const content = prompt('Contenido del anuncio:');
-  if (!content) return;
+  const modal = document.getElementById('chief-announcement-modal');
+  if (!modal) return;
+  document.getElementById('chief-ann-title').value = '';
+  document.getElementById('chief-ann-content').value = '';
+  modal.classList.remove('hidden');
+  lucide?.createIcons();
+};
 
-  // Store as a "pinned report" with type=anuncio
-  const subdivKey = Object.keys(SUBDIVISION_META).find(k => (agent.division||'').includes(k)) || 'GENERAL';
+window.submitAnnouncementModal = function(event) {
+  if (event) event.preventDefault();
+  if (!currentDiscordUser) return;
+  const agent = getJefaturaRoster().find(a => a.discordId === currentDiscordUser.id);
+  if (!agent || (agent.subdivisionRole !== 'jefe' && !hasPermission('manage_roster'))) {
+    showToast('⛔ Solo jefes o Jefatura pueden crear anuncios.');
+    return;
+  }
+
+  const title   = document.getElementById('chief-ann-title')?.value.trim();
+  const content = document.getElementById('chief-ann-content')?.value.trim();
+  if (!title || !content) { showToast('⚠️ Completa título y contenido del anuncio.'); return; }
+
+  const subdivKey = Object.keys(SUBDIVISION_META).find(k => (agent.division || '').toUpperCase().includes(k)) || 'GENERAL';
   const announceReport = {
-    id: 'ann_' + Date.now(),
-    code: `ANU-${subdivKey}-${Date.now().toString().slice(-4)}`,
-    title, summary: content,
-    classification: 'ANUNCIO',
-    subdivision: subdivKey,
+    id: `ANU-${subdivKey}-${Date.now().toString().slice(-4)}`,
+    title: `[${subdivKey}] ${title}`,
+    category: 'vigilancia',
+    status: `ANUNCIO // ${subdivKey}`,
+    statusType: 'active',
+    clearance: `SUBDIVISIÓN ${subdivKey}`,
+    leadDetective: `${agent.icName} (${agent.badge || '#DIV'})`,
     authorId: currentDiscordUser.id,
-    author: agent.icName,
     date: new Date().toLocaleDateString('es-ES',{day:'2-digit',month:'short',year:'numeric'}).toUpperCase(),
-    pinned: false,
-    type: 'anuncio'
+    summary: content,
+    evidence: [`Comunicado oficial emitido por ${agent.icName} para la unidad ${subdivKey}`]
   };
-  const reports = getConfidentialReports();
+  const reports = getActiveConfidentialReports();
   reports.unshift(announceReport);
   saveConfidentialReports(reports);
   dbUpsertReport(announceReport);
+  closeModal('chief-announcement-modal');
   showToast(`📢 Anuncio publicado en ${subdivKey}`);
+  renderConfidentialReports(getActiveConfidentialReports());
   renderPerfilMisInformes();
+  renderSubdivisionPrivatePanel();
+  renderAgentDivisionPanel();
 };
 
 // ============================================================
 // PERMISSIONS EXTENSION: allow owner of report to edit
 // ============================================================
-// Extend hasPermission: 'edit_own_report' always true if logged in
 const _origHasPermission = hasPermission;
-// We shadow it only for specific keys
 function hasPermissionExtended(permKey, context) {
   if (permKey === 'edit_own_report') {
-    return Boolean(currentDiscordUser); // any logged-in user can edit their own
+    return Boolean(currentDiscordUser);
   }
   return _origHasPermission(permKey);
 }
 
-// ============================================================
-// JEFATURA TAB — Falta button in roster cards
-// ============================================================
-// Inject "Añadir Falta" button in agent cards when in jefatura
-const _origRenderJefaturaRoster = window.renderJefaturaRoster;
-window.renderJefaturaRoster = function(roster) {
-  if (_origRenderJefaturaRoster) _origRenderJefaturaRoster(roster);
-  // After rendering, inject falta buttons
-  if (!hasPermission('manage_roster')) return;
-  setTimeout(() => {
-    const cards = document.querySelectorAll('#jefatura-roster-grid .agent-card-actions, #jefatura-roster-grid [data-agent-id]');
-    // We'll add buttons via the existing openAgentEditor flow instead
-  }, 100);
-};
-
-// ============================================================
-// UPDATEUI INTEGRATION: render Mi Perfil on auth change
-// ============================================================
-const _origUpdateDiscordAuthUI = updateDiscordAuthUI;
-// Monkey-patch to also refresh Mi Perfil and load messages
-const __originalUpdateDiscordAuthUI = updateDiscordAuthUI;
-// We add it at the bottom of updateDiscordAuthUI via DOMContentLoaded patch
-
-// ============================================================
-// INIT: Load messages on startup
-// ============================================================
-document.addEventListener('DOMContentLoaded', async () => {
-  // Load messages from cache/db
-  await dbLoadAllJefaturaMessages();
-  // Render Mi Perfil
-  renderMiPerfil();
-  // Refresh solicitudes badge
-  const sols = dbGetSolicitudes().filter(s => s.status === 'pendiente');
-  const badge = document.getElementById('solicitudes-badge');
-  if (badge) { badge.textContent = sols.length; badge.classList.toggle('hidden', sols.length === 0); }
-}, { once: true });
-
-// Hook into updateDiscordAuthUI to also refresh Mi Perfil
+// Hook called directly from updateDiscordAuthUI() to refresh Mi Perfil & badges
 function _refreshPerfilAndMessages() {
-  renderMiPerfil();
-  renderSolicitudesList();
-  // Refresh unread messages badge
-  const threadKey = currentDiscordUser ? [currentDiscordUser.id, 'jefatura'].sort().join('_') : null;
-  if (threadKey) {
-    const unread = (CACHE.messages?.[threadKey] || []).filter(m => m.to_id === currentDiscordUser?.id && !m.read).length;
-    const badge = document.getElementById('mensajes-badge-jef');
-    if (badge) { badge.textContent = unread; badge.classList.toggle('hidden', unread === 0); }
+  if (typeof renderMiPerfil === 'function') renderMiPerfil();
+  if (typeof renderSolicitudesList === 'function') renderSolicitudesList();
+  const agentIds = Object.keys(CACHE.messages || {});
+  const totalUnreadForJef = agentIds.reduce((acc, tk) => {
+    return acc + (CACHE.messages[tk] || []).filter(m => m.to_id === 'jefatura' && !m.read).length;
+  }, 0);
+  const badge = document.getElementById('mensajes-badge-jef');
+  if (badge) {
+    badge.textContent = totalUnreadForJef;
+    badge.classList.toggle('hidden', totalUnreadForJef === 0);
   }
 }
 
-// Patch: append to updateDiscordAuthUI
-const __patchedUpdate = updateDiscordAuthUI;
-window.updateDiscordAuthUI = function() {
-  __patchedUpdate();
-  _refreshPerfilAndMessages();
+// ============================================================
+// TACTICAL CONFIRMATION MODAL (replaces native confirm())
+// ============================================================
+function askTacticalConfirm({ title = 'Confirmar Acción', message = '', confirmLabel = 'Confirmar' } = {}) {
+  const modal = document.getElementById('tactical-confirm-modal');
+  const titleEl = document.getElementById('tactical-confirm-title');
+  const msgEl = document.getElementById('tactical-confirm-message');
+  const okBtn = document.getElementById('tactical-confirm-ok');
+  const cancelBtn = document.getElementById('tactical-confirm-cancel');
+
+  if (!modal || !okBtn || !cancelBtn) {
+    return Promise.resolve(window.confirm(message));
+  }
+
+  if (titleEl) titleEl.textContent = title;
+  if (msgEl) msgEl.textContent = message;
+  okBtn.textContent = confirmLabel;
+
+  modal.classList.remove('hidden');
+  lucide?.createIcons();
+
+  return new Promise(resolve => {
+    const cleanup = (result) => {
+      modal.classList.add('hidden');
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      modal.removeEventListener('click', onBackdrop);
+      window.removeEventListener('keydown', onKey);
+      resolve(result);
+    };
+    const onOk = () => { audioEngine.playKeyClick(); cleanup(true); };
+    const onCancel = () => { audioEngine.playKeyClick(); cleanup(false); };
+    const onBackdrop = (e) => { if (e.target === modal) cleanup(false); };
+    const onKey = (e) => { if (e.key === 'Escape') cleanup(false); };
+
+    okBtn.addEventListener('click', onOk);
+    cancelBtn.addEventListener('click', onCancel);
+    modal.addEventListener('click', onBackdrop);
+    window.addEventListener('keydown', onKey);
+  });
+}
+
+// ============================================================
+// WANTED DETAIL MODAL + DISCORD CLIPBOARD EXPORTERS
+// ============================================================
+function _copyTextToClipboard(text, successMsg) {
+  if (!navigator.clipboard) {
+    showToast('⚠️ Portapapeles no disponible en este navegador.');
+    return;
+  }
+  navigator.clipboard.writeText(text).then(() => {
+    audioEngine.playKeyClick();
+    showToast(successMsg);
+  }).catch(() => {
+    showToast('⚠️ No se pudo copiar al portapapeles.');
+  });
+}
+
+window.copyCaseToDiscord = function(caseId) {
+  const c = getActiveCasesList().find(item => item.id === caseId);
+  if (!c) return;
+  const evLines = (c.evidence || []).map(e => `• ${e}`).join('\n') || '• Sin evidencias registradas';
+  const suspLines = (c.suspects || []).map(s => `• **${s.name}** — ${s.role} (${s.status})`).join('\n') || '• Sin sospechosos fichados';
+  const md = [
+    `📁 **EXPEDIENTE OFICIAL // ${c.id}**`,
+    `**Título:** ${c.title}`,
+    `**División:** ${c.division} | **Estado:** ${c.status} | **Prioridad:** ${c.priority}`,
+    `**Investigador:** ${c.leadDetective} | **Fecha:** ${c.date}`,
+    `**Ubicación:** ${c.location}`,
+    `\n**Sinopsis:**\n${c.summary}`,
+    `\n**Evidencias:**\n${evLines}`,
+    `\n**Sujetos de Interés:**\n${suspLines}`
+  ].join('\n');
+  _copyTextToClipboard(md, `📋 Expediente ${c.id} copiado en formato Discord.`);
 };
+
+window.copyConfidentialReportToDiscord = function() {
+  if (!currentViewingConfidentialReportId) return;
+  const r = getActiveConfidentialReports().find(item => item.id === currentViewingConfidentialReportId);
+  if (!r) return;
+  const evLines = (r.evidence || []).map(e => `• ${e}`).join('\n') || '• Sin anexos';
+  const md = [
+    `🔒 **INFORME CLASIFICADO // ${r.id}**`,
+    `**Título:** ${r.title}`,
+    `**Estado:** ${r.status} | **Clearance:** ${r.clearance}`,
+    `**Redactor:** ${r.leadDetective} | **Fecha:** ${r.date}`,
+    `\n**Sumario:**\n${r.summary}`,
+    `\n**Indicios y Anexos:**\n${evLines}`
+  ].join('\n');
+  _copyTextToClipboard(md, `📋 Informe ${r.id} copiado en formato Discord.`);
+};
+
+window.copyWantedToDiscord = function(wantedId) {
+  const w = getActiveWantedList().find(item => item.id === wantedId);
+  if (!w) return;
+  const md = [
+    `🎯 **ORDEN DE BUSCA Y CAPTURA // ${w.id}**`,
+    `**Nombre:** ${w.name} (*Alias: "${w.alias}"*)`,
+    `**Nivel de Amenaza:** Nivel ${w.level || 3} (${w.dangerLevel || 'BUSCADO'})`,
+    `**Estado:** ${w.status || 'Buscado'} | **Recompensa:** ${w.bounty}`,
+    `**Último Avistamiento:** ${w.lastSeen || 'Desconocido'}`,
+    `**Cargos:** ${w.charges}`,
+    w.notes ? `**Inteligencia:** ${w.notes}` : ''
+  ].filter(Boolean).join('\n');
+  _copyTextToClipboard(md, `📋 Ficha de ${w.alias || w.name} copiada para Discord.`);
+};
+
+window.openWantedDetailModal = function(wantedId) {
+  const w = getActiveWantedList().find(item => item.id === wantedId);
+  const modal = document.getElementById('wanted-detail-modal');
+  const content = document.getElementById('wanted-detail-content');
+  if (!w || !modal || !content) return;
+
+  audioEngine.playRadioBeep();
+  const lvl = Number(w.level) || 3;
+  const photoUrl = safeImageUrl(w.photo, 'https://cdn.discordapp.com/embed/avatars/0.png');
+  const safeNameArg = String(w.name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const safeAliasArg = String(w.alias || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+  content.innerHTML = `
+    <div class="relative h-64 sm:h-72 bg-slate-950 overflow-hidden">
+      <img src="${photoUrl}" alt="${escapeHtml(w.name)}"
+        onerror="this.src='https://cdn.discordapp.com/embed/avatars/0.png'"
+        class="w-full h-full object-cover">
+      <div class="absolute inset-0 bg-gradient-to-t from-slate-900 via-slate-900/40 to-transparent"></div>
+      <div class="absolute bottom-4 left-6 right-6 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <span class="stamp-warrant text-[10px] mb-2 inline-block">NIVEL ${lvl} // ${escapeHtml(w.status || 'BUSCADO')}</span>
+          <p class="text-xs font-conthrax text-amber-400">ALIAS: "${escapeHtml(w.alias)}"</p>
+          <h3 class="text-2xl sm:text-3xl font-black font-gobold text-white tracking-wide">${escapeHtml(w.name)}</h3>
+        </div>
+        <div class="bg-black/80 border border-amber-500/40 px-3.5 py-2 rounded-xl text-right backdrop-blur-sm">
+          <span class="text-[9px] font-conthrax text-slate-400 block">RECOMPENSA</span>
+          <span class="text-lg font-black font-mono text-amber-400">${escapeHtml(w.bounty)}</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="p-6 space-y-4 font-conthrax text-xs">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-950/80 p-4 rounded-xl border border-slate-800">
+        <div>
+          <span class="text-[10px] text-slate-500 block">NIVEL DE RIESGO</span>
+          <span class="text-red-400 font-bold">${escapeHtml(w.dangerLevel || 'ALTO RIESGO')}</span>
+        </div>
+        <div>
+          <span class="text-[10px] text-slate-500 block">ÚLTIMA UBICACIÓN</span>
+          <span class="text-white font-bold">${escapeHtml(w.lastSeen || 'Desconocida')}</span>
+        </div>
+      </div>
+
+      <div>
+        <span class="text-[10px] text-amber-400 uppercase font-bold block mb-1.5">Cargos Judiciales Imputados</span>
+        <p class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 font-mono leading-relaxed">${escapeHtml(w.charges)}</p>
+      </div>
+
+      ${w.notes ? `
+        <div>
+          <span class="text-[10px] text-amber-400 uppercase font-bold block mb-1.5">Notas de Inteligencia & Modus Operandi</span>
+          <p class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 font-mono leading-relaxed">${escapeHtml(w.notes)}</p>
+        </div>
+      ` : ''}
+
+      <div class="pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
+        <button onclick="copyWantedToDiscord('${escapeHtml(w.id)}')"
+          class="px-3.5 py-2.5 rounded-lg bg-[#5865F2]/20 hover:bg-[#5865F2] text-[#a5b4fc] hover:text-white border border-[#5865F2]/40 font-bold uppercase flex items-center gap-1.5 transition-colors">
+          <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copiar Discord
+        </button>
+        <button onclick="closeModal('wanted-detail-modal'); reportWantedTarget('${safeNameArg}', '${safeAliasArg}')"
+          class="px-5 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold uppercase flex items-center gap-1.5 shadow-lg transition-colors">
+          <i data-lucide="send" class="w-3.5 h-3.5"></i> Aportar Datos Anónimos
+        </button>
+      </div>
+    </div>
+  `;
+
+  modal.classList.remove('hidden');
+  lucide?.createIcons();
+};
+
+// ============================================================
+// NORMATIVA TOOLS (SEARCH + QUICK CITATION COPY)
+// ============================================================
+function setupNormativaTools() {
+  const cards = document.querySelectorAll('#tab-content-normativa .normativa-card');
+  cards.forEach(card => {
+    if (card.dataset.toolsAttached) return;
+    card.dataset.toolsAttached = '1';
+    const header = card.querySelector('h4');
+    const chapterSpan = card.querySelector('span');
+    if (!header || !chapterSpan) return;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.title = 'Copiar normativa para Discord / Juicio RP';
+    btn.className = 'mt-3 px-2.5 py-1 rounded bg-slate-900 hover:bg-amber-500/20 border border-slate-700 hover:border-amber-500/40 text-slate-400 hover:text-amber-300 font-conthrax text-[10px] uppercase transition-colors inline-flex items-center gap-1.5';
+    btn.innerHTML = '<i data-lucide="copy" class="w-3 h-3"></i><span>Copiar Cita RP</span>';
+    btn.addEventListener('click', () => {
+      const items = Array.from(card.querySelectorAll('li')).map(li => `• ${li.textContent.trim().replace(/\s+/g, ' ')}`).join('\n');
+      const text = `⚖️ **${chapterSpan.textContent.trim()} — ${header.textContent.trim()}**\n${items}`;
+      _copyTextToClipboard(text, '📋 Capítulo normativo copiado al portapapeles.');
+    });
+    card.appendChild(btn);
+  });
+  lucide?.createIcons();
+}
+
+window.filterNormativaCards = function() {
+  const q = (document.getElementById('normativa-search-input')?.value || '').toLowerCase().trim();
+  const cards = document.querySelectorAll('#tab-content-normativa .normativa-card');
+  cards.forEach(card => {
+    const match = !q || card.textContent.toLowerCase().includes(q);
+    card.classList.toggle('hidden', !match);
+  });
+};
+
+// ============================================================
+// MDC COMMAND PALETTE (Ctrl+K / Cmd+K GLOBAL SEARCH)
+// ============================================================
+let _mdcResultsCache = [];
+let _mdcActiveIndex = 0;
+
+function setupMdcCommandPalette() {
+  const input = document.getElementById('mdc-command-input');
+  if (input) {
+    input.addEventListener('input', () => _renderMdcResults(input.value));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (_mdcResultsCache.length > 0) {
+          _mdcActiveIndex = (_mdcActiveIndex + 1) % _mdcResultsCache.length;
+          _highlightMdcRow();
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (_mdcResultsCache.length > 0) {
+          _mdcActiveIndex = (_mdcActiveIndex - 1 + _mdcResultsCache.length) % _mdcResultsCache.length;
+          _highlightMdcRow();
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const item = _mdcResultsCache[_mdcActiveIndex];
+        if (item && typeof item.run === 'function') item.run();
+      }
+    });
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      const modal = document.getElementById('mdc-command-modal');
+      if (modal && !modal.classList.contains('hidden')) {
+        closeModal('mdc-command-modal');
+      } else {
+        window.openMdcCommandPalette();
+      }
+    }
+  });
+}
+
+window.openMdcCommandPalette = function() {
+  const modal = document.getElementById('mdc-command-modal');
+  const input = document.getElementById('mdc-command-input');
+  if (!modal) return;
+  audioEngine.playKeyClick();
+  modal.classList.remove('hidden');
+  if (input) {
+    input.value = '';
+    _renderMdcResults('');
+    setTimeout(() => input.focus(), 30);
+  }
+  lucide?.createIcons();
+};
+
+function _jumpToSection(id) {
+  closeModal('mdc-command-modal');
+  const el = document.getElementById(id);
+  if (el) el.scrollIntoView({ behavior: 'smooth' });
+}
+
+function _renderMdcResults(query) {
+  const container = document.getElementById('mdc-command-results');
+  if (!container) return;
+  const q = (query || '').toLowerCase().trim();
+  const results = [];
+
+  // 1. Secciones rápidas
+  const sections = [
+    { id: 'inicio', label: 'Inicio / Central Operativa', sub: 'Métricas e insignia del Bureau', icon: 'shield' },
+    { id: 'casos', label: 'Expedientes de Investigación', sub: 'Tablón de casos policiales', icon: 'folder-open' },
+    { id: 'buscados', label: 'Los Más Buscados', sub: 'Órdenes de captura y recompensas', icon: 'crosshair' },
+    { id: 'denuncias', label: 'Canal de Denuncias Anónimas', sub: 'Enviar pista ciudadana cifrada', icon: 'shield-alert' },
+    { id: 'informes', label: 'Informes & Normativa Interna', sub: 'Intranet confidencial y código RP', icon: 'file-lock-2' },
+    { id: 'unidades', label: 'Mi Subdivisión', sub: 'Panel privado de unidad operativa', icon: 'shield-half' },
+    { id: 'mando', label: 'Cadena de Mando', sub: 'Oficiales activos y jerarquía', icon: 'award' },
+    { id: 'jefatura', label: 'Jefatura de División', sub: 'Censo, rangos, faltas y auditoría', icon: 'crown' },
+    { id: 'mi-perfil', label: 'Mi Perfil de Agente', sub: 'Expediente personal, faltas y chat', icon: 'user-circle' }
+  ];
+  sections.forEach(s => {
+    if (!q || s.label.toLowerCase().includes(q) || s.sub.toLowerCase().includes(q)) {
+      results.push({
+        type: 'SECCIÓN', badgeCls: 'text-amber-400 bg-amber-500/10 border-amber-500/30',
+        title: s.label, sub: s.sub, icon: s.icon,
+        run: () => _jumpToSection(s.id)
+      });
+    }
+  });
+
+  // 2. Más Buscados (siempre público)
+  getActiveWantedList().forEach(w => {
+    if (!q || (w.name + ' ' + w.alias + ' ' + w.charges + ' ' + w.lastSeen).toLowerCase().includes(q)) {
+      results.push({
+        type: `BUSCADO NVL ${w.level || 3}`, badgeCls: 'text-red-400 bg-red-500/10 border-red-500/30',
+        title: `${w.name} ("${w.alias}")`, sub: `${w.bounty} • ${w.lastSeen || 'Los Santos'}`, icon: 'crosshair',
+        run: () => { closeModal('mdc-command-modal'); openWantedDetailModal(w.id); }
+      });
+    }
+  });
+
+  // 3. Expedientes (solo rango autorizado)
+  const canViewCases = Boolean(currentDiscordUser && hasPermission('view_cases') && currentDiscordUser.rankKey !== 'aspirante');
+  if (canViewCases) {
+    getActiveCasesList().forEach(c => {
+      if (!q || (c.id + ' ' + c.title + ' ' + c.division + ' ' + c.leadDetective).toLowerCase().includes(q)) {
+        results.push({
+          type: c.id, badgeCls: 'text-blue-300 bg-blue-500/10 border-blue-500/30',
+          title: c.title, sub: `${c.division} • ${c.status}`, icon: 'folder-search',
+          run: () => { closeModal('mdc-command-modal'); openCaseModal(c.id); }
+        });
+      }
+    });
+  }
+
+  // 4. Informes Clasificados (solo rango autorizado)
+  const canViewReports = Boolean(currentDiscordUser && hasPermission('view_reports') && currentDiscordUser.rankKey !== 'aspirante');
+  if (canViewReports) {
+    getActiveConfidentialReports().forEach(r => {
+      if (!q || (r.id + ' ' + r.title + ' ' + r.leadDetective).toLowerCase().includes(q)) {
+        results.push({
+          type: r.id, badgeCls: 'text-purple-300 bg-purple-500/10 border-purple-500/30',
+          title: r.title, sub: `Redactor: ${r.leadDetective} • ${r.status}`, icon: 'file-lock-2',
+          run: () => { closeModal('mdc-command-modal'); openConfidentialReport(r.id); }
+        });
+      }
+    });
+
+    // 5. Agentes del Bureau
+    getJefaturaRoster().forEach(a => {
+      if (!q || (a.icName + ' ' + a.badge + ' ' + a.division + ' ' + a.discordTag).toLowerCase().includes(q)) {
+        results.push({
+          type: a.badge || 'AGENTE', badgeCls: 'text-cyan-300 bg-cyan-500/10 border-cyan-500/30',
+          title: a.icName, sub: `${a.division} • ${a.status}`, icon: 'user',
+          run: () => {
+            if (hasPermission('manage_roster')) {
+              closeModal('mdc-command-modal');
+              openAgentEditor(a.discordId);
+            } else {
+              _jumpToSection('mando');
+            }
+          }
+        });
+      }
+    });
+  }
+
+  _mdcResultsCache = results.slice(0, 14);
+  _mdcActiveIndex = 0;
+
+  if (_mdcResultsCache.length === 0) {
+    container.innerHTML = `<div class="py-10 text-center text-slate-500 font-mono text-xs">Sin coincidencias en la base de datos MDC.</div>`;
+    return;
+  }
+
+  container.innerHTML = _mdcResultsCache.map((r, idx) => `
+    <button type="button" data-mdc-idx="${idx}" onclick="window._execMdcResult(${idx})"
+      class="mdc-result-row w-full text-left px-3.5 py-2.5 rounded-xl border transition-all flex items-center justify-between gap-3 ${idx === 0 ? 'bg-amber-500/15 border-amber-500/50' : 'bg-slate-950/60 border-slate-800/80 hover:bg-slate-800/70'}">
+      <div class="flex items-center gap-3 min-w-0">
+        <i data-lucide="${r.icon}" class="w-4 h-4 text-amber-400 shrink-0"></i>
+        <div class="min-w-0">
+          <p class="text-white font-bold truncate">${escapeHtml(r.title)}</p>
+          <p class="text-[10px] text-slate-400 font-mono truncate">${escapeHtml(r.sub)}</p>
+        </div>
+      </div>
+      <span class="px-2 py-0.5 rounded border text-[9px] font-bold shrink-0 ${r.badgeCls}">${escapeHtml(r.type)}</span>
+    </button>
+  `).join('');
+  lucide?.createIcons();
+}
+
+window._execMdcResult = function(idx) {
+  const item = _mdcResultsCache[idx];
+  if (item && typeof item.run === 'function') item.run();
+};
+
+function _highlightMdcRow() {
+  document.querySelectorAll('.mdc-result-row').forEach((row, idx) => {
+    const active = idx === _mdcActiveIndex;
+    row.classList.toggle('bg-amber-500/15', active);
+    row.classList.toggle('border-amber-500/50', active);
+    row.classList.toggle('bg-slate-950/60', !active);
+    row.classList.toggle('border-slate-800/80', !active);
+    if (active) row.scrollIntoView({ block: 'nearest' });
+  });
+}
